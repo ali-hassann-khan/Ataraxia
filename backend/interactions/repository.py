@@ -42,7 +42,9 @@ class InteractionRepository:
                     """
                     INSERT INTO public.sessions (session_id, user_id)
                     VALUES (%s, %s)
-                    ON CONFLICT (session_id) DO NOTHING
+                    ON CONFLICT (session_id) DO UPDATE
+                    SET ended_at = NULL
+                    WHERE public.sessions.user_id = EXCLUDED.user_id
                     """,
                     (session_id, user_id),
                 )

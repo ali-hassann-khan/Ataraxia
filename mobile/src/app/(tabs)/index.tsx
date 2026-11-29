@@ -1,6 +1,6 @@
-﻿
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Animated, FlatList, Pressable, Text, View, ViewToken } from 'react-native';
+import { ActivityIndicator, Alert, Animated, AppState, BackHandler, FlatList, Modal, Pressable, Text, View, ViewToken } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { authenticatedFetch, AuthenticationError, clearSession, getCurrentUser } from '@/services/auth';
 import { Candidate, FeedClient, FeedError, mergeCandidates } from '@/services/feed';
@@ -10,6 +10,7 @@ import { createInteractionEvent, createInteractionId } from '@/services/interact
 import type { InteractionEventDetails, InteractionEventType } from '@/services/interaction-tracking';
 import { PersistentInteractionQueue } from '@/services/interaction-queue';
 import { requestFeedVariety } from '@/services/feed-variety';
+import { submitSessionSatisfactionSurvey } from '@/services/session-satisfaction';
 import {
   closeInteractionSession,
   flushPendingInteractions,
@@ -87,6 +88,12 @@ export default function HomeScreen()
   const [loggingOut, setLoggingOut] = useState(false);
   const [likedByVideo, setLikedByVideo] = useState<Record<string, boolean>>({});
   const [varietyRequestPending, setVarietyRequestPending] = useState(false);
+  const [surveyVisible, setSurveyVisible] = useState(false);
+  const [exitPending, setExitPending] = useState(false);
+  const [surveySubmitting, setSurveySubmitting] = useState(false);
+  const [recommendationRating, setRecommendationRating] = useState<number | null>(null);
+  const [repetitivenessRating, setRepetitivenessRating] = useState<number | null>(null);
+  const [controlRating, setControlRating] = useState<number | null>(null);
 
 
 
@@ -101,6 +108,11 @@ export default function HomeScreen()
   const sessionIdRef = useRef<string | null>(null);
   const interactionQueueRef = useRef<PersistentInteractionQueue | null>(null);
   const flushingInteractionsRef = useRef<Promise<number> | null>(null);
+  const exitIntentRef = useRef<'logout' | 'app' | null>(null);
+  const exitFlowRef = useRef(false);
+  const surveySubmittingRef = useRef(false);
+  const surveySubmittedSessionIdRef = useRef<string | null>(null);
+  const exitCleanupPromiseRef = useRef<Promise<void> | null>(null);
 
   const impressedVideosRef = useRef<Set<string>>(new Set());
   const completedVideosRef = useRef<Set<string>>(new Set());
@@ -214,6 +226,7 @@ export default function HomeScreen()
 
         interactionQueueRef.current = queue;
         sessionIdRef.current = createInteractionId();
+        surveySubmittedSessionIdRef.current = null;
 
         setTrackingReady(true);
 
@@ -595,21 +608,61 @@ export default function HomeScreen()
   }, [authError, trackingReady, varietyRequestPending]);
 
 
-  const handleLogout = useCallback(async () =>
+  const finishExit = useCallback(async (intent: 'logout' | 'app', flushQueue = true) =>
   {
-    if (loggingOut)
+    if (intent === 'app')
     {
+      const queue = interactionQueueRef.current;
+      const sessionId = sessionIdRef.current;
+
+      setSurveyVisible(false);
+      setRecommendationRating(null);
+      setRepetitivenessRating(null);
+      setControlRating(null);
+
+      const cleanup = (async (): Promise<void> =>
+      {
+        if (queue && flushQueue)
+        {
+          try
+          {
+            await flushInteractions();
+          }
+          catch (failure)
+          {
+            console.warn('[Ataraxia Interaction] Exit flush failed:', failure);
+          }
+        }
+        else if (queue)
+        {
+          console.info('[Ataraxia Interaction] Exit flush deferred.');
+        }
+
+        if (sessionId)
+        {
+          try
+          {
+            await registerInteractionSession(sessionId);
+            await closeInteractionSession(sessionId);
+          }
+          catch (failure)
+          {
+            console.warn('[Ataraxia Interaction] Session close failed:', failure);
+          }
+        }
+      })();
+
+      exitCleanupPromiseRef.current = cleanup;
+      BackHandler.exitApp();
       return;
     }
-
-    setLoggingOut(true);
 
     try
     {
       const queue = interactionQueueRef.current;
       const sessionId = sessionIdRef.current;
 
-      if (queue)
+      if (queue && flushQueue)
       {
         try
         {
@@ -617,12 +670,14 @@ export default function HomeScreen()
         }
         catch (failure)
         {
-          console.warn('[Ataraxia Interaction] Logout flush failed:', failure);
+          console.warn('[Ataraxia Interaction] Exit flush failed:', failure);
         }
       }
+      else if (queue)
+      {
+        console.info('[Ataraxia Interaction] Exit flush deferred.');
+      }
 
-      // Close the session even if some events remain queued.
-      // The backend permits delayed uploads for ended sessions.
       if (sessionId)
       {
         try
@@ -636,21 +691,154 @@ export default function HomeScreen()
         }
       }
 
-      await clearSession();
+      sessionIdRef.current = null;
+      setTrackingReady(false);
+      setSurveyVisible(false);
 
+      await clearSession();
       setProfileMenuVisible(false);
       router.replace('/login');
     }
     catch (failure)
     {
-      console.error('Logout failed:', failure);
+      console.error('Exit action failed:', failure);
       setError('Could not log out. Please try again.');
+      setExitPending(false);
     }
     finally
     {
+      exitIntentRef.current = null;
+      exitFlowRef.current = false;
+      surveySubmittingRef.current = false;
+      setSurveySubmitting(false);
       setLoggingOut(false);
     }
-  }, [loggingOut, flushInteractions]);
+  }, [flushInteractions]);
+
+
+  const beginExit = useCallback((intent: 'logout' | 'app') =>
+  {
+    if (exitFlowRef.current)
+    {
+      return;
+    }
+
+    exitFlowRef.current = true;
+    exitIntentRef.current = intent;
+    setExitPending(true);
+
+    const sessionId = sessionIdRef.current;
+    const surveyAlreadySubmitted =
+      sessionId !== null &&
+      surveySubmittedSessionIdRef.current === sessionId;
+
+    if (sessionId && trackingReady && !surveyAlreadySubmitted)
+    {
+      setRecommendationRating(null);
+      setRepetitivenessRating(null);
+      setControlRating(null);
+      setSurveyVisible(true);
+    }
+    else
+    {
+      void finishExit(intent);
+    }
+  }, [finishExit, trackingReady]);
+
+
+  const skipSurvey = useCallback(() =>
+  {
+    if (surveySubmittingRef.current)
+    {
+      return;
+    }
+
+    const intent = exitIntentRef.current;
+
+    if (intent)
+    {
+      setSurveyVisible(false);
+      setRecommendationRating(null);
+      setRepetitivenessRating(null);
+      setControlRating(null);
+      void finishExit(intent, false);
+    }
+  }, [finishExit]);
+
+
+  const handleSurveySubmit = useCallback(async () =>
+  {
+    if (
+      surveySubmittingRef.current ||
+      recommendationRating === null ||
+      repetitivenessRating === null ||
+      controlRating === null
+    )
+    {
+      return;
+    }
+
+    const sessionId = sessionIdRef.current;
+    const intent = exitIntentRef.current;
+
+    if (!sessionId || !intent)
+    {
+      return;
+    }
+
+    surveySubmittingRef.current = true;
+    setSurveySubmitting(true);
+
+    try
+    {
+      await submitSessionSatisfactionSurvey(sessionId, {
+        recommendation_satisfaction: recommendationRating,
+        content_repetitiveness: repetitivenessRating,
+        perceived_feed_control: controlRating,
+      });
+
+      surveySubmittedSessionIdRef.current = sessionId;
+
+      await finishExit(intent);
+    }
+    catch (failure)
+    {
+      console.error('[Ataraxia Feedback] Survey submission failed:', failure);
+
+      if (failure instanceof AuthenticationError)
+      {
+        authError();
+      }
+
+      Alert.alert(
+        'Survey not submitted',
+        failure instanceof Error
+          ? failure.message
+          : 'Could not submit your feedback. You can retry or skip.'
+      );
+
+      surveySubmittingRef.current = false;
+      setSurveySubmitting(false);
+    }
+  }, [
+    recommendationRating,
+    repetitivenessRating,
+    controlRating,
+    finishExit,
+    authError,
+  ]);
+
+
+  const handleLogout = useCallback(() =>
+  {
+    if (loggingOut || exitFlowRef.current)
+    {
+      return;
+    }
+
+    setLoggingOut(true);
+    beginExit('logout');
+  }, [beginExit, loggingOut]);
 
 
   useFocusEffect(
@@ -691,6 +879,91 @@ export default function HomeScreen()
     }, [resetInteractionDetection])
   );
 
+
+  useFocusEffect(
+    useCallback(() =>
+    {
+      const subscription = BackHandler.addEventListener(
+        'hardwareBackPress',
+        () =>
+        {
+          if (exitFlowRef.current)
+          {
+            return true;
+          }
+
+          beginExit('app');
+          return true;
+        }
+      );
+
+      return () =>
+      {
+        subscription.remove();
+      };
+    }, [beginExit])
+  );
+
+
+  // Reactivate the current interaction session when the app returns from the background.
+  useEffect(() =>
+  {
+    let resuming = false;
+
+    const subscription = AppState.addEventListener('change', nextState =>
+    {
+      if (
+        nextState !== 'active' ||
+        exitIntentRef.current !== 'app' ||
+        !exitFlowRef.current ||
+        resuming
+      )
+      {
+        return;
+      }
+
+      resuming = true;
+
+      void (async () =>
+      {
+        try
+        {
+          if (exitCleanupPromiseRef.current)
+          {
+            await exitCleanupPromiseRef.current;
+          }
+
+          const sessionId = sessionIdRef.current;
+
+          if (!sessionId)
+          {
+            throw new Error('The previous interaction session could not be recovered.');
+          }
+
+          await registerInteractionSession(sessionId);
+
+          exitCleanupPromiseRef.current = null;
+          exitIntentRef.current = null;
+          exitFlowRef.current = false;
+          setExitPending(false);
+        }
+        catch (failure)
+        {
+          console.error('[Ataraxia Interaction] Session resume failed:', failure);
+          setError('Could not resume interaction tracking. Please try again.');
+        }
+        finally
+        {
+          resuming = false;
+        }
+      })();
+    });
+
+    return () =>
+    {
+      subscription.remove();
+    };
+  }, []);
 
   const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 80 });
 
@@ -968,14 +1241,12 @@ export default function HomeScreen()
 
     refreshFeed();
   }, [trackingReady, refreshFeed]);
-
-
-  const renderItem = useCallback(
+const renderItem = useCallback(
     ({ item, index }: { item: Candidate; index: number }) => (
       <FeedVideo
         item={item}
-        active={focused && index === active}
-        enabled={focused && index >= active && index <= active + 1}
+        active={focused && !surveyVisible && !exitPending && index === active}
+        enabled={focused && !surveyVisible && !exitPending && index >= active && index <= active + 1}
         client={client}
         height={height}
         onAuthError={authError}
@@ -996,6 +1267,8 @@ export default function HomeScreen()
       height,
       handleInteractionEvent,
       likedByVideo,
+      surveyVisible,
+      exitPending,
 
       handleToggleLike,
     ]
@@ -1038,7 +1311,7 @@ export default function HomeScreen()
             void loadMoreVideos();
           }}
           onEndReachedThreshold={0.5}
-          extraData={{ active, focused, height, likedByVideo }}
+          extraData={{ active, focused, height, likedByVideo, surveyVisible, exitPending }}
         />
       ) : (
         <View style={styles.emptyContainer}>
@@ -1140,7 +1413,7 @@ export default function HomeScreen()
           style={styles.profileButton}
         >
           <Text style={styles.profileButtonText}>
-            ♙
+            {"\u2659"}
           </Text>
         </Pressable>
 
@@ -1158,6 +1431,159 @@ export default function HomeScreen()
           </View>
         )}
       </View>
+
+      <Modal
+        visible={surveyVisible}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={skipSurvey}
+      >
+        <View style={styles.surveyOverlay}>
+          <View style={styles.surveyCard}>
+            <Text style={styles.surveyTitle}>
+              Before you go...
+            </Text>
+
+            <Text style={styles.surveyDescription}>
+              Your feedback helps us understand your viewing experience.
+              This short survey is optional.
+            </Text>
+
+            <Text style={styles.surveyQuestion}>
+              1. How satisfied were you with the recommendations?
+            </Text>
+
+            <View style={styles.surveyRatingRow}>
+              {[1, 2, 3, 4, 5].map(rating => (
+                <Pressable
+                  key={rating}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Recommendation satisfaction ${rating} out of 5`}
+                  accessibilityState={{ selected: recommendationRating === rating }}
+                  disabled={surveySubmitting}
+                  onPress={() => setRecommendationRating(rating)}
+                  style={[
+                    styles.surveyRatingButton,
+                    recommendationRating === rating && styles.surveyRatingSelected,
+                  ]}
+                >
+                  <Text style={[
+                    styles.surveyRatingText,
+                    recommendationRating === rating && styles.surveyRatingTextSelected,
+                  ]}>
+                    {rating}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={styles.surveyScaleHint}>
+              1 = Not at all; 5 = Extremely
+            </Text>
+
+            <Text style={styles.surveyQuestion}>
+              2. How repetitive did the content feel?
+            </Text>
+
+            <View style={styles.surveyRatingRow}>
+              {[1, 2, 3, 4, 5].map(rating => (
+                <Pressable
+                  key={rating}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Content repetitiveness ${rating} out of 5`}
+                  accessibilityState={{ selected: repetitivenessRating === rating }}
+                  disabled={surveySubmitting}
+                  onPress={() => setRepetitivenessRating(rating)}
+                  style={[
+                    styles.surveyRatingButton,
+                    repetitivenessRating === rating && styles.surveyRatingSelected,
+                  ]}
+                >
+                  <Text style={[
+                    styles.surveyRatingText,
+                    repetitivenessRating === rating && styles.surveyRatingTextSelected,
+                  ]}>
+                    {rating}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={styles.surveyScaleHint}>
+              1 = Not repetitive; 5 = Very repetitive
+            </Text>
+
+            <Text style={styles.surveyQuestion}>
+              3. How much control did you feel over your feed?
+            </Text>
+
+            <View style={styles.surveyRatingRow}>
+              {[1, 2, 3, 4, 5].map(rating => (
+                <Pressable
+                  key={rating}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Perceived feed control ${rating} out of 5`}
+                  accessibilityState={{ selected: controlRating === rating }}
+                  disabled={surveySubmitting}
+                  onPress={() => setControlRating(rating)}
+                  style={[
+                    styles.surveyRatingButton,
+                    controlRating === rating && styles.surveyRatingSelected,
+                  ]}
+                >
+                  <Text style={[
+                    styles.surveyRatingText,
+                    controlRating === rating && styles.surveyRatingTextSelected,
+                  ]}>
+                    {rating}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={styles.surveyScaleHint}>
+              1 = No control; 5 = Full control
+            </Text>
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={
+                surveySubmitting ||
+                recommendationRating === null ||
+                repetitivenessRating === null ||
+                controlRating === null
+              }
+              onPress={() => void handleSurveySubmit()}
+              style={[
+                styles.surveySubmitButton,
+                (
+                  surveySubmitting ||
+                  recommendationRating === null ||
+                  repetitivenessRating === null ||
+                  controlRating === null
+                ) && styles.surveyButtonDisabled,
+              ]}
+            >
+              <Text style={styles.surveySubmitText}>
+                {surveySubmitting ? 'Submitting...' : 'Submit feedback'}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={surveySubmitting}
+              onPress={skipSurvey}
+              style={styles.surveySkipButton}
+            >
+              <Text style={styles.surveySkipText}>
+                Skip and {exitIntentRef.current === 'logout' ? 'log out' : 'exit app'}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
     </View>
   );
 }

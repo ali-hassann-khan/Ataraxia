@@ -82,6 +82,7 @@ export const FeedVideo = memo(function FeedVideo({
   const repairsRef = useRef(0);
   const positionRef = useRef(0);
   const replacementsRef = useRef<Promise<void>>(Promise.resolve());
+  const mountedRef = useRef(true);
 
   const impressionSentRef = useRef(false);
   const completedCycleRef = useRef(false);
@@ -251,13 +252,28 @@ export const FeedVideo = memo(function FeedVideo({
   }, [player]);
 
   useEffect(() => {
-    if (active && appVisible && playing && !error) {
+    if (
+      active &&
+      enabled &&
+      appVisible &&
+      playing &&
+      playerReady &&
+      !error
+    ) {
       player.play();
     } else {
       flushWatchTime();
       player.pause();
     }
-  }, [active, appVisible, playing, error, player]);
+  }, [
+    active,
+    enabled,
+    appVisible,
+    playing,
+    playerReady,
+    error,
+    player,
+  ]);
 
   useEffect(() => {
     const statusSubscription = player.addListener('statusChange', event => {
@@ -353,7 +369,7 @@ export const FeedVideo = memo(function FeedVideo({
       replacementsRef.current = replacementsRef.current
         .catch(() => {})
         .then(async () => {
-          if (!enabledRef.current) {
+          if (mountedRef.current && !enabledRef.current) {
             await player.replaceAsync(null);
           }
         })
@@ -383,7 +399,7 @@ export const FeedVideo = memo(function FeedVideo({
         replacementsRef.current = replacementsRef.current
           .catch(() => {})
           .then(async () => {
-            if (!cancelled) {
+            if (mountedRef.current && !cancelled) {
               await player.replaceAsync({ uri: signed.url });
             }
           });
@@ -469,7 +485,9 @@ export const FeedVideo = memo(function FeedVideo({
   }, [active, error, loading, player, retry]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       flushWatchTime();
 
       if (tapTimerRef.current) {
@@ -527,7 +545,7 @@ export const FeedVideo = memo(function FeedVideo({
 
     resetPlaybackBaseline();
     player.seekBy(seconds);
-    showFeedback(seconds < 0 ? '−5 seconds' : '+5 seconds');
+    showFeedback(seconds < 0 ? 'Ã¢Ë†â€™5 seconds' : '+5 seconds');
   }
 
   function handleTap(side: 'left' | 'right') {

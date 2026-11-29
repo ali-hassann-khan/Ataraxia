@@ -15,6 +15,10 @@ class UnknownSessionError(ValueError):
     """Raised when a viewing session does not belong to the user."""
 
 
+class SessionSurveyError(ValueError):
+    """Raised when a session survey cannot be associated with its owner."""
+
+
 class FeedbackRepository:
     def __init__(self, connection_factory=None):
         self.connection_factory = connection_factory or get_connection
@@ -116,6 +120,81 @@ class FeedbackRepository:
                     requested_at
                 """,
                 (request_id, session_id, user_id),
+            ).fetchone()
+
+        if row is None:
+            raise UnknownSessionError(
+                "Viewing session was not found."
+            )
+
+        return row
+
+
+    def create_session_satisfaction_survey(
+        self,
+        user_id,
+        session_id,
+        recommendation_satisfaction,
+        content_repetitiveness,
+        perceived_feed_control,
+    ):
+        """Insert or safely update the single survey associated with a session."""
+
+        user_id = UUID(str(user_id))
+        session_id = UUID(str(session_id))
+        survey_id = uuid4()
+
+        with self.connection_factory() as conn:
+            conn.row_factory = dict_row
+
+            row = conn.execute(
+                """
+                INSERT INTO public.session_satisfaction_surveys (
+                    survey_id,
+                    user_id,
+                    session_id,
+                    recommendation_satisfaction,
+                    content_repetitiveness,
+                    perceived_feed_control,
+                    submitted_at
+                )
+                SELECT
+                    %s,
+                    sessions.user_id,
+                    sessions.session_id,
+                    %s,
+                    %s,
+                    %s,
+                    now()
+                FROM public.sessions AS sessions
+                WHERE sessions.session_id = %s
+                  AND sessions.user_id = %s
+                ON CONFLICT (session_id)
+                DO UPDATE SET
+                    recommendation_satisfaction =
+                        EXCLUDED.recommendation_satisfaction,
+                    content_repetitiveness =
+                        EXCLUDED.content_repetitiveness,
+                    perceived_feed_control =
+                        EXCLUDED.perceived_feed_control,
+                    submitted_at = now()
+                RETURNING
+                    survey_id,
+                    user_id,
+                    session_id,
+                    recommendation_satisfaction,
+                    content_repetitiveness,
+                    perceived_feed_control,
+                    submitted_at
+                """,
+                (
+                    survey_id,
+                    recommendation_satisfaction,
+                    content_repetitiveness,
+                    perceived_feed_control,
+                    session_id,
+                    user_id,
+                ),
             ).fetchone()
 
         if row is None:

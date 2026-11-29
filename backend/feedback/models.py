@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 
 class FeedbackBatchStateRequest(BaseModel):
@@ -61,3 +61,25 @@ class FeedVarietyRequestResponse(BaseModel):
     session_id: UUID
     request_type: str
     requested_at: datetime
+
+
+
+class SessionSatisfactionSurvey(BaseModel):
+    """Submit optional satisfaction ratings for a viewing session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: UUID
+    recommendation_satisfaction: StrictInt = Field(ge=1, le=5)
+    content_repetitiveness: StrictInt = Field(ge=1, le=5)
+    perceived_feed_control: StrictInt = Field(ge=1, le=5)
+
+
+class SessionSatisfactionSurveyResponse(BaseModel):
+    survey_id: UUID
+    user_id: UUID
+    session_id: UUID
+    recommendation_satisfaction: int
+    content_repetitiveness: int
+    perceived_feed_control: int
+    submitted_at: datetime
