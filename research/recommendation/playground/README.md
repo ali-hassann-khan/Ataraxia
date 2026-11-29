@@ -35,3 +35,7 @@ server restart can discard this in-memory state.
 ```sh
 .venv/bin/python -B -m unittest discover -s research/recommendation/tests
 ```
+
+In Simulator mode, select an automatic policy and click **Step policy** to
+choose and serve one video. The dashboard displays the choice and pre-decision
+availability. The manual candidate picker remains available.

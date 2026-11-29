@@ -39,6 +39,10 @@ class FourPoolRetriever:
                                  history_rule='all', outside_main_only=True)
         self._retriever = CandidateRetriever(catalogue, config)
 
+    @property
+    def config(self) -> RetrievalConfig:
+        return self._retriever.config
+
     def initialize_state(self, categories):
         """Initialize an onboarding vector using the existing category centroids."""
         return self._retriever.initialize_state(categories)

@@ -11,7 +11,8 @@ from research.recommendation.catalogue import EMOTIONS, load_local_database
 from research.recommendation.ltm import LongTermMemory
 from research.recommendation.four_pools import FourPoolRetriever, POOL_ORDER
 from research.recommendation.simulator import LikeConfig, SimulatorConfig, SyntheticSimulator
-from research.recommendation.stm import ShortTermMemory
+from research.recommendation.policy import policies
+from research.recommendation.runner import InteractionRunner
 
 ROOT = Path(__file__).resolve().parents[3]
 MEDIA_SUFFIXES = {'.mp4', '.webm', '.mov'}
@@ -45,7 +46,6 @@ class Playground:
         self.retriever = retriever
         self.categories = tuple(categories)
         self.onboarding = retriever.initialize_state(categories).interest_vector
-        self.stm = ShortTermMemory(catalogue, self.onboarding)
         self.ltm = LongTermMemory(catalogue, self.onboarding)
         self.new_session(mode, profile_seed, environment_seed)
 
@@ -57,23 +57,30 @@ class Playground:
             public = simulator.reset(profile_seed, environment_seed)
         self.session_id = uuid4().hex
         self.mode = mode
-        self.simulator = simulator
         self.simulator_categories = public.categories if public else ()
-        self.done = False
+        self.policies = policies(profile_seed, environment_seed)
+        self.last_decision = None
         self.feedback = []
-        self.stm.reset(self.onboarding)
+        self.runner = InteractionRunner(self.catalogue, self.retriever, self.onboarding,
+                                        self.categories, simulator=simulator, observation=public,
+                                        ltm=self.ltm)
         self.session_vectors = self.vectors()
-        self.previous = None
-        self.current = self.retrieve()
+
+    @property
+    def current(self):
+        return self.runner.current
+
+    @property
+    def previous(self):
+        return self.runner.previous
+
+    @property
+    def done(self):
+        return self.runner.end_reason is not None
 
     def vectors(self):
-        return (self.stm.retrieval_state().interest_vector,
+        return (self.runner.stm.retrieval_state().interest_vector,
                 self.ltm.retrieval_state().interest_vector)
-
-    def retrieve(self):
-        short = self.stm.retrieval_state()
-        long = self.ltm.retrieval_state()
-        return self.retriever.retrieve_pools(short.interest_vector, long.interest_vector, short.watched_ids)
 
     @property
     def revision(self):
@@ -82,28 +89,33 @@ class Playground:
     def submit(self, revision, video_id, ratio, liked, immediate_pass):
         if revision != self.revision or self.done:
             return
-        if video_id not in self.catalogue.id_to_row or video_id in self.stm.retrieval_state().watched_ids:
-            raise ValueError('Choose an eligible video that has not been served this session.')
-        if self.simulator is not None:
-            result = self.simulator.step(video_id)
-            ratio, liked, immediate_pass = result.watch_ratio, result.liked, result.immediate_pass
-            self.done = result.terminated or result.truncated
-        elif immediate_pass or ratio == 0:
-            ratio, liked, immediate_pass = 0.0, False, True
+        feedback, weight = self.runner.step(video_id, ratio=ratio, liked=liked,
+                                            immediate_pass=immediate_pass)
+        self.last_decision = None
+        self.record_feedback(feedback, weight)
 
-        self.stm.update(video_id, ratio, liked=liked)
-        weight = self.ltm.update(video_id, ratio, liked=liked, immediate_pass=immediate_pass)
+    def auto_step(self, revision, policy_name):
+        if revision != self.revision or self.done or self.mode != 'Simulator':
+            return
+        state, decision, (feedback, weight) = self.runner.step_policy(self.policies[policy_name])
+        action = POOL_ORDER[decision.action] if decision.action is not None else 'Candidate union'
+        availability = ', '.join(name for name, enabled in zip(POOL_ORDER, state.availability) if enabled)
+        self.last_decision = (f'{policy_name} → {action} → {decision.video_id}. '
+                              f'Available at decision time: {availability}.')
+        self.record_feedback(feedback, weight)
+
+    def record_feedback(self, feedback, weight):
+        video_id = feedback.video_id
         short, long = self.vectors()
         short_start, long_start = self.session_vectors
         record = self.catalogue.records[self.catalogue.id_to_row[video_id]]
         self.feedback.append({
             'Interaction': len(self.feedback) + 1, 'Video ID': video_id,
-            'Category': record.category, 'Watch ratio': ratio, 'Like': liked,
-            'Immediate pass': immediate_pass, 'LTM weight': weight,
+            'Category': record.category, 'Watch ratio': feedback.watch_ratio, 'Like': feedback.liked,
+            'Immediate pass': feedback.immediate_pass, 'LTM weight': weight,
             'STM drift': float(np.linalg.norm(np.asarray(short) - short_start)),
             'LTM drift': float(np.linalg.norm(np.asarray(long) - long_start)),
         })
-        self.previous, self.current = self.current, self.retrieve()
 
 
 def pool_rows(catalogue, result):
@@ -260,6 +272,13 @@ def main():
     if playground.simulator_categories:
         st.caption(f'Simulator profile categories: {", ".join(playground.simulator_categories)}. '
                    'The simulator uses its own seeded profile to generate feedback.')
+    if playground.last_decision:
+        st.caption(playground.last_decision)
+    if playground.mode == 'Simulator' and not playground.done:
+        policy = st.selectbox('Automatic policy', list(playground.policies))
+        if st.button('Step policy', key=f'policy-{playground.revision}'):
+            playground.auto_step(playground.revision, policy)
+            st.rerun()
     show_pools(playground)
     show_video_and_feedback(playground, previews)
     show_analysis(playground)
