@@ -142,6 +142,25 @@ class InteractionApiTests(unittest.TestCase):
         self.assertEqual(kwargs["user_id"], self.user_id)
         self.assertEqual(kwargs["session_id"], self.session_id)
 
+    def test_batch_accepts_not_interested_event(self):
+        event = self.valid_event()
+        event["event_type"] = "not_interested"
+        event["watch_duration_ms"] = None
+        event["metadata"] = {}
+
+        self.service.ingest_batch.return_value = [self.event_id]
+
+        response = self.client.post(
+            "/interactions/batch",
+            headers=self.headers,
+            json={"events": [event]},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["accepted_count"], 1)
+
+        kwargs = self.service.ingest_batch.call_args.kwargs
+        self.assertEqual(kwargs["events"][0].event_type, "not_interested")
     def test_batch_uses_authenticated_user(self):
         event = self.valid_event()
         self.service.ingest_batch.return_value = [self.event_id]

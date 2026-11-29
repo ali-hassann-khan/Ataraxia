@@ -221,7 +221,7 @@ class InteractionRepositoryTests(unittest.TestCase):
         event_type="skip",
         occurred_at=None,
     ):
-        if event_type in {"like", "unlike"}:
+        if event_type in {"like", "unlike", "not_interested"}:
             watch_duration_ms = None
             metadata = {}
         else:
@@ -423,6 +423,21 @@ class InteractionRepositoryTests(unittest.TestCase):
 
         self.assertEqual(len(self.interactions), 1)
         self.assertIsNone(self.get_feedback())
+    def test_not_interested_does_not_change_like_state(self):
+        like_event = self.make_event(event_type="like")
+        not_interested_event = self.make_event(
+            event_type="not_interested"
+        )
+
+        self.repository.insert_batch(self.user_id, [like_event])
+        self.repository.insert_batch(
+            self.user_id,
+            [not_interested_event],
+        )
+
+        self.assertIn(not_interested_event.event_id, self.interactions)
+        self.assertEqual(len(self.interactions), 2)
+        self.assertTrue(self.get_feedback()["is_liked"])
 
     def test_latest_event_in_batch_determines_current_state(self):
         now = datetime.now(timezone.utc)

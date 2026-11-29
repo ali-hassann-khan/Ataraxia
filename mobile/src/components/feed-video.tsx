@@ -1,11 +1,19 @@
-
 import { memo, useEffect, useRef, useState } from 'react';
-import {ActivityIndicator, AppState, Pressable, Text, View,} from 'react-native';
+import {
+  ActivityIndicator,
+  AppState,
+  Pressable,
+  Text,
+  View,
+} from 'react-native';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { SymbolView } from 'expo-symbols';
 import { Candidate, FeedClient } from '@/services/feed';
 import { AuthenticationError } from '@/services/auth';
-import {InteractionEventDetails, InteractionEventType,} from '@/services/interaction-tracking';
+import {
+  InteractionEventDetails,
+  InteractionEventType,
+} from '@/services/interaction-tracking';
 import styles from '@/styles/feed-video.styles';
 
 type Props = {
@@ -21,12 +29,20 @@ type Props = {
     details?: InteractionEventDetails
   ) => void | Promise<void>;
   isLiked: boolean;
-
   onToggleLike: (videoId: string, isLiked: boolean) => void | Promise<void>;
 };
 
-export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client, height, onAuthError, onInteractionEvent, isLiked, onToggleLike,}: Props)
-{
+export const FeedVideo = memo(function FeedVideo({
+  item,
+  active,
+  enabled,
+  client,
+  height,
+  onAuthError,
+  onInteractionEvent,
+  isLiked,
+  onToggleLike,
+}: Props) {
   const player = useVideoPlayer(null, instance => {
     instance.loop = true;
     instance.timeUpdateEventInterval = 1;
@@ -34,11 +50,16 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
-  const [playerReady, setPlayerReady] = useState(player.status === 'readyToPlay');
+  const [playerReady, setPlayerReady] = useState(
+    player.status === 'readyToPlay'
+  );
   const [playing, setPlaying] = useState(true);
   const [feedback, setFeedback] = useState('');
+  const [optionsVisible, setOptionsVisible] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [appVisible, setAppVisible] = useState(AppState.currentState === 'active');
+  const [appVisible, setAppVisible] = useState(
+    AppState.currentState === 'active'
+  );
 
   const activeRef = useRef(active);
   const enabledRef = useRef(enabled);
@@ -77,37 +98,34 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
   errorRef.current = error;
   loadingRef.current = loading;
 
-  function reportInteraction(eventType: InteractionEventType, details: InteractionEventDetails = {})
-  {
+  function reportInteraction(
+    eventType: InteractionEventType,
+    details: InteractionEventDetails = {}
+  ) {
     callbackRef.current?.(item.video_id, eventType, details);
   }
 
-  function getVideoDurationMs(): number | null
-  {
+  function getVideoDurationMs(): number | null {
     const duration = player.duration;
 
-    if (!Number.isFinite(duration) || duration <= 0)
-    {
+    if (!Number.isFinite(duration) || duration <= 0) {
       return null;
     }
 
     return Math.round(duration * 1000);
   }
 
-  function resetPlaybackBaseline()
-  {
+  function resetPlaybackBaseline() {
     lastPlaybackPositionRef.current = null;
     lastPlaybackTimeRef.current = null;
   }
 
-  function flushWatchTime()
-  {
+  function flushWatchTime() {
     const watchDuration = Math.floor(accumulatedWatchMsRef.current);
 
     accumulatedWatchMsRef.current = 0;
 
-    if (watchDuration > 0)
-    {
+    if (watchDuration > 0) {
       reportInteraction('watch', {
         watch_duration_ms: watchDuration,
         metadata: {
@@ -120,11 +138,16 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
   }
 
   // Completion is accepted only from the actual playToEnd event.
-  function reportCompletion()
-  {
-    if (completedCycleRef.current || !activeRef.current || !enabledRef.current || !visibleRef.current ||
-      errorRef.current || loadingRef.current || player.status !== 'readyToPlay')
-    {
+  function reportCompletion() {
+    if (
+      completedCycleRef.current ||
+      !activeRef.current ||
+      !enabledRef.current ||
+      !visibleRef.current ||
+      errorRef.current ||
+      loadingRef.current ||
+      player.status !== 'readyToPlay'
+    ) {
       return;
     }
 
@@ -136,13 +159,18 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
     reportInteraction('completion');
   }
 
-  function handlePlaybackTimeUpdate(currentTime: number)
-  {
-    const canTrack = activeRef.current && enabledRef.current && visibleRef.current && playingRef.current &&
-      !errorRef.current && !loadingRef.current && player.playing && player.status === 'readyToPlay';
+  function handlePlaybackTimeUpdate(currentTime: number) {
+    const canTrack =
+      activeRef.current &&
+      enabledRef.current &&
+      visibleRef.current &&
+      playingRef.current &&
+      !errorRef.current &&
+      !loadingRef.current &&
+      player.playing &&
+      player.status === 'readyToPlay';
 
-    if (!canTrack)
-    {
+    if (!canTrack) {
       resetPlaybackBaseline();
       return;
     }
@@ -150,10 +178,13 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
     const now = Date.now();
 
     // A rewatch requires a previously confirmed completion followed by the automatic loop restarting near zero.
-    if (awaitingLoopRef.current && currentTime <= 1.5)
-    {
+    if (awaitingLoopRef.current && currentTime <= 1.5) {
       awaitingLoopRef.current = false;
-      reportInteraction('rewatch', {metadata: {replay_type: 'automatic_loop',},});
+      reportInteraction('rewatch', {
+        metadata: {
+          replay_type: 'automatic_loop',
+        },
+      });
 
       lastPlaybackPositionRef.current = currentTime;
       lastPlaybackTimeRef.current = now;
@@ -164,23 +195,20 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
     const previousPosition = lastPlaybackPositionRef.current;
     const previousTime = lastPlaybackTimeRef.current;
 
-    if (previousPosition === null || previousTime === null)
-    {
+    if (previousPosition === null || previousTime === null) {
       lastPlaybackPositionRef.current = currentTime;
       lastPlaybackTimeRef.current = now;
       return;
     }
 
-    if (completedCycleRef.current && currentTime > 1.5)
-    {
+    if (completedCycleRef.current && currentTime > 1.5) {
       completedCycleRef.current = false;
     }
 
     const positionDelta = currentTime - previousPosition;
     const elapsedSeconds = (now - previousTime) / 1000;
 
-    if (positionDelta < -0.5)
-    {
+    if (positionDelta < -0.5) {
       resetPlaybackBaseline();
 
       lastPlaybackPositionRef.current = currentTime;
@@ -189,14 +217,12 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
       return;
     }
 
-    if (positionDelta > 0)
-    {
+    if (positionDelta > 0) {
       const playbackRate = Math.max(0.1, player.playbackRate);
+      const maximumPlausibleProgress =
+        elapsedSeconds * playbackRate + 0.5;
 
-      const maximumPlausibleProgress = elapsedSeconds * playbackRate + 0.5;
-
-      if (positionDelta <= maximumPlausibleProgress)
-      {
+      if (positionDelta <= maximumPlausibleProgress) {
         accumulatedWatchMsRef.current += positionDelta * 1000;
       }
     }
@@ -212,13 +238,10 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
       visibleRef.current = visible;
       setAppVisible(visible);
 
-      if (!visible)
-      {
+      if (!visible) {
         flushWatchTime();
         player.pause();
-      }
-      else if (activeRef.current && enabledRef.current)
-      {
+      } else if (activeRef.current && enabledRef.current) {
         positionRef.current = player.currentTime;
         setRetry(value => value + 1);
       }
@@ -228,12 +251,9 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
   }, [player]);
 
   useEffect(() => {
-    if (active && appVisible && playing && !error)
-    {
+    if (active && appVisible && playing && !error) {
       player.play();
-    }
-    else
-    {
+    } else {
       flushWatchTime();
       player.pause();
     }
@@ -241,38 +261,36 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
 
   useEffect(() => {
     const statusSubscription = player.addListener('statusChange', event => {
-      setLoading(event.status === 'loading' || event.status === 'idle');
+      setLoading(
+        event.status === 'loading' || event.status === 'idle'
+      );
       setPlayerReady(event.status === 'readyToPlay');
 
-      if (event.status !== 'readyToPlay')
-      {
+      if (event.status !== 'readyToPlay') {
         flushWatchTime();
       }
 
       if (event.status === 'error' && activeRef.current) {
-        if (repairsRef.current++ < 1)
-        {
+        if (repairsRef.current++ < 1) {
           positionRef.current = player.currentTime;
           setRetry(value => value + 1);
-        }
-        else
-        {
+        } else {
           setError(true);
           setLoading(false);
         }
       }
     });
 
-    const playingSubscription = player.addListener('playingChange', event => {
-      if (!event.isPlaying)
-      {
-        flushWatchTime();
+    const playingSubscription = player.addListener(
+      'playingChange',
+      event => {
+        if (!event.isPlaying) {
+          flushWatchTime();
+        } else {
+          resetPlaybackBaseline();
+        }
       }
-      else
-      {
-        resetPlaybackBaseline();
-      }
-    });
+    );
 
     const timeSubscription = player.addListener('timeUpdate', event => {
       handlePlaybackTimeUpdate(event.currentTime);
@@ -293,8 +311,15 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
   }, [player]);
 
   useEffect(() => {
-    if (active && enabled && appVisible && !loading && !error && playerReady && !impressionSentRef.current)
-    {
+    if (
+      active &&
+      enabled &&
+      appVisible &&
+      !loading &&
+      !error &&
+      playerReady &&
+      !impressionSentRef.current
+    ) {
       impressionSentRef.current = true;
 
       reportInteraction('impression', {
@@ -306,15 +331,20 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
   }, [active, enabled, appVisible, loading, error, playerReady]);
 
   useEffect(() => {
-    if ( !active || !enabled || !appVisible || !playing || loading || error)
-    {
+    if (
+      !active ||
+      !enabled ||
+      !appVisible ||
+      !playing ||
+      loading ||
+      error
+    ) {
       flushWatchTime();
     }
   }, [active, enabled, appVisible, playing, loading, error]);
 
   useEffect(() => {
-    if (!enabled) 
-    {
+    if (!enabled) {
       flushWatchTime();
 
       player.pause();
@@ -323,8 +353,7 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
       replacementsRef.current = replacementsRef.current
         .catch(() => {})
         .then(async () => {
-          if (!enabledRef.current)
-          {
+          if (!enabledRef.current) {
             await player.replaceAsync(null);
           }
         })
@@ -336,24 +365,25 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
     const controller = new AbortController();
     let cancelled = false;
 
-    async function loadPlayback(force: boolean)
-    {
+    async function loadPlayback(force: boolean) {
       setLoading(true);
       setError(false);
 
-      try 
-      {
-        const signed = await client.playback(item.video_id, controller.signal, force);
-        if (cancelled)
-        {
+      try {
+        const signed = await client.playback(
+          item.video_id,
+          controller.signal,
+          force
+        );
+
+        if (cancelled) {
           return;
         }
 
         replacementsRef.current = replacementsRef.current
           .catch(() => {})
           .then(async () => {
-            if (!cancelled)
-            {
+            if (!cancelled) {
               await player.replaceAsync({ uri: signed.url });
             }
           });
@@ -370,11 +400,13 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
 
         setLoading(false);
 
-        if (activeRef.current && visibleRef.current && playingRef.current) {
+        if (
+          activeRef.current &&
+          visibleRef.current &&
+          playingRef.current
+        ) {
           player.play();
-        } 
-        else 
-        {
+        } else {
           player.pause();
         }
 
@@ -383,27 +415,23 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
         }
 
         refreshTimerRef.current = setTimeout(() => {
-          if (!cancelled && visibleRef.current)
-          {
+          if (!cancelled && visibleRef.current) {
             flushWatchTime();
             positionRef.current = player.currentTime;
             void loadPlayback(true);
           }
         }, Math.max(1000, signed.expires - Date.now() - 30000));
-      }
-      catch (failure)
-      {
-        if (cancelled || (failure instanceof Error && failure.name === 'AbortError'))
-        {
+      } catch (failure) {
+        if (
+          cancelled ||
+          (failure instanceof Error && failure.name === 'AbortError')
+        ) {
           return;
         }
 
-        if (failure instanceof AuthenticationError)
-        {
+        if (failure instanceof AuthenticationError) {
           onAuthError();
-        }
-        else
-        {
+        } else {
           setError(true);
           setLoading(false);
         }
@@ -420,22 +448,18 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
         clearTimeout(refreshTimerRef.current);
       }
     };
-  }, [client, enabled, item.video_id, onAuthError, player, retry,]);
+  }, [client, enabled, item.video_id, onAuthError, player, retry]);
 
   useEffect(() => {
-    if (!active || !loading || error)
-    {
+    if (!active || !loading || error) {
       return;
     }
 
     const timer = setTimeout(() => {
-      if (repairsRef.current++ < 1)
-      {
+      if (repairsRef.current++ < 1) {
         positionRef.current = player.currentTime;
         setRetry(value => value + 1);
-      }
-      else
-      {
+      } else {
         setError(true);
         setLoading(false);
       }
@@ -474,17 +498,19 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
     }, 650);
   }
 
-  function togglePlayback() 
-  {
+  function handleNotInterested() {
+    reportInteraction('not_interested');
+    setOptionsVisible(false);
+    showFeedback('Not interested');
+  }
+
+  function togglePlayback() {
     setPlaying(current => {
       const next = !current;
 
-      if (next && activeRef.current && visibleRef.current)
-      {
+      if (next && activeRef.current && visibleRef.current) {
         player.play();
-      }
-      else
-      {
+      } else {
         flushWatchTime();
         player.pause();
       }
@@ -494,10 +520,8 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
     });
   }
 
-  function seek(seconds: number) 
-  {
-    if (!activeRef.current) 
-    {
+  function seek(seconds: number) {
+    if (!activeRef.current) {
       return;
     }
 
@@ -506,15 +530,16 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
     showFeedback(seconds < 0 ? '−5 seconds' : '+5 seconds');
   }
 
-  function handleTap(side: 'left' | 'right')
-  {
+  function handleTap(side: 'left' | 'right') {
     const now = Date.now();
     const previous = tapRef.current;
 
-    if (previous && previous.side === side && now - previous.time < 280)
-    {
-      if (tapTimerRef.current)
-      {
+    if (
+      previous &&
+      previous.side === side &&
+      now - previous.time < 280
+    ) {
+      if (tapTimerRef.current) {
         clearTimeout(tapTimerRef.current);
         tapTimerRef.current = null;
       }
@@ -524,8 +549,7 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
       return;
     }
 
-    if (tapTimerRef.current)
-    {
+    if (tapTimerRef.current) {
       clearTimeout(tapTimerRef.current);
     }
 
@@ -546,14 +570,32 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
 
   return (
     <View style={[styles.container, { height }]}>
-      {enabled ? (<VideoView player={player} style={styles.video} contentFit="cover" nativeControls={false}/>) : null}
+      {enabled ? (
+        <VideoView
+          player={player}
+          style={styles.video}
+          contentFit="cover"
+          nativeControls={false}
+        />
+      ) : null}
 
       <View pointerEvents="none" style={styles.caption}>
-        {item.title ? (<Text style={styles.text}>{item.title}</Text>) : null}
-        {item.category_name ? (<Text style={styles.category}>{item.category_name}</Text>) : null}
+        {item.title ? (
+          <Text style={styles.text}>{item.title}</Text>
+        ) : null}
+
+        {item.category_name ? (
+          <Text style={styles.category}>{item.category_name}</Text>
+        ) : null}
       </View>
 
-      {active && loading && !error && ( <ActivityIndicator style={styles.loader} color="#5DE5E0" size="large"/>)}
+      {active && loading && !error && (
+        <ActivityIndicator
+          style={styles.loader}
+          color="#5DE5E0"
+          size="large"
+        />
+      )}
 
       {active && error && (
         <View style={styles.loader}>
@@ -572,31 +614,74 @@ export const FeedVideo = memo(function FeedVideo({ item, active, enabled, client
 
       {active && !loading && !error && (
         <View style={styles.tapZones} pointerEvents="box-none">
-          <Pressable style={styles.tapZone} onPress={() => handleTap('left')}/>
-          <Pressable style={styles.tapZone} onPress={() => handleTap('right')}/>
+          <Pressable
+            style={styles.tapZone}
+            onPress={() => handleTap('left')}
+          />
+          <Pressable
+            style={styles.tapZone}
+            onPress={() => handleTap('right')}
+          />
         </View>
       )}
 
       {active && !loading && !error && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={isLiked ? 'Unlike this video' : 'Like this video'}
-          accessibilityState={{ selected: isLiked }}
-          onPress={() => {
-            void onToggleLike(item.video_id, !isLiked);
-          }}
-          style={styles.likeButton}
-        >
-          <SymbolView
-            name={{
-              ios: isLiked ? 'heart.fill' : 'heart',
-              android: isLiked ? 'favorite' : 'favorite_border',
-              web: isLiked ? 'favorite' : 'favorite_border',
+        <>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Video options"
+            accessibilityState={{ expanded: optionsVisible }}
+            onPress={() => setOptionsVisible(current => !current)}
+            style={styles.optionsButton}
+          >
+            <SymbolView
+              name={{
+                ios: 'ellipsis',
+                android: 'more_vert',
+                web: 'more_vert',
+              }}
+              tintColor="#FFFFFF"
+              size={28}
+            />
+          </Pressable>
+
+          {optionsVisible && (
+            <View style={styles.optionsMenu}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Not interested in this video"
+                onPress={handleNotInterested}
+                style={styles.optionsMenuItem}
+              >
+                <Text style={styles.optionsMenuText}>
+                  Not Interested
+                </Text>
+              </Pressable>
+            </View>
+          )}
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              isLiked ? 'Unlike this video' : 'Like this video'
+            }
+            accessibilityState={{ selected: isLiked }}
+            onPress={() => {
+              void onToggleLike(item.video_id, !isLiked);
             }}
-            tintColor={isLiked ? '#FE2C55' : '#FFFFFF'}
-            size={50}
-          />
-        </Pressable>
+            style={styles.likeButton}
+          >
+            <SymbolView
+              name={{
+                ios: isLiked ? 'heart.fill' : 'heart',
+                android: isLiked ? 'favorite' : 'favorite_border',
+                web: isLiked ? 'favorite' : 'favorite_border',
+              }}
+              tintColor={isLiked ? '#FE2C55' : '#FFFFFF'}
+              size={50}
+            />
+          </Pressable>
+        </>
       )}
     </View>
   );

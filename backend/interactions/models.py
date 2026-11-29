@@ -16,6 +16,7 @@ InteractionEventType = Literal[
     "rewatch",
     "like",
     "unlike",
+    "not_interested",
 ]
 
 SkipClassification = Literal[
