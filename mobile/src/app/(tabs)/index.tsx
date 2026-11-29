@@ -1,6 +1,6 @@
-
+﻿
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, FlatList, Pressable, Text, View, ViewToken } from 'react-native';
+import { ActivityIndicator, Alert, Animated, FlatList, Pressable, Text, View, ViewToken } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { authenticatedFetch, AuthenticationError, clearSession, getCurrentUser } from '@/services/auth';
 import { Candidate, FeedClient, FeedError, mergeCandidates } from '@/services/feed';
@@ -9,6 +9,7 @@ import { preferenceRevision } from '@/services/performance';
 import { createInteractionEvent, createInteractionId } from '@/services/interaction-tracking';
 import type { InteractionEventDetails, InteractionEventType } from '@/services/interaction-tracking';
 import { PersistentInteractionQueue } from '@/services/interaction-queue';
+import { requestFeedVariety } from '@/services/feed-variety';
 import {
   closeInteractionSession,
   flushPendingInteractions,
@@ -85,6 +86,7 @@ export default function HomeScreen()
   const [profileMenuVisible, setProfileMenuVisible] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [likedByVideo, setLikedByVideo] = useState<Record<string, boolean>>({});
+  const [varietyRequestPending, setVarietyRequestPending] = useState(false);
 
 
 
@@ -534,6 +536,64 @@ export default function HomeScreen()
       }
     }
   }, [handleInteractionEvent, likedByVideo]);
+
+  const handleVarietyRequest = useCallback(async () =>
+  {
+    if (varietyRequestPending)
+    {
+      return;
+    }
+
+    const sessionId = sessionIdRef.current;
+
+    if (!sessionId || !trackingReady)
+    {
+      Alert.alert(
+        'Please wait',
+        'Your viewing session is still being prepared. Try again shortly.'
+      );
+
+      return;
+    }
+
+    setVarietyRequestPending(true);
+
+    try
+    {
+      await requestFeedVariety(sessionId);
+
+      Alert.alert(
+        'Request recorded',
+        'Your request has been saved for this viewing session.'
+      );
+    }
+    catch (failure)
+    {
+      if (failure instanceof AuthenticationError)
+      {
+        authError();
+      }
+      else
+      {
+        console.error(
+          '[Ataraxia Feedback] Variety request failed:',
+          failure
+        );
+
+        Alert.alert(
+          'Request not recorded',
+          failure instanceof Error
+            ? failure.message
+            : 'Could not record your request. Please try again.'
+        );
+      }
+    }
+    finally
+    {
+      setVarietyRequestPending(false);
+    }
+  }, [authError, trackingReady, varietyRequestPending]);
+
 
   const handleLogout = useCallback(async () =>
   {
@@ -1047,6 +1107,29 @@ export default function HomeScreen()
           Ataraxia
         </Text>
       </View>
+
+      {videos.length > 0 && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Show Something Different"
+          accessibilityState={{
+            disabled: varietyRequestPending || !trackingReady,
+            busy: varietyRequestPending,
+          }}
+          disabled={varietyRequestPending || !trackingReady}
+          onPress={() => void handleVarietyRequest()}
+          style={[
+            styles.varietyButton,
+            (varietyRequestPending || !trackingReady) && styles.varietyButtonDisabled,
+          ]}
+        >
+          <Text style={styles.varietyButtonText}>
+            {varietyRequestPending
+              ? 'Sending request...'
+              : 'Show Something Different'}
+          </Text>
+        </Pressable>
+      )}
 
 
       <View pointerEvents="box-none" style={styles.profileMenuContainer}>

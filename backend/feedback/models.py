@@ -1,5 +1,8 @@
 """Pydantic models for persistent per-user video feedback."""
 
+from datetime import datetime
+from uuid import UUID
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -43,3 +46,18 @@ class FeedbackStateResponse(BaseModel):
 
 class FeedbackBatchStateResponse(BaseModel):
     states: list[FeedbackStateResponse]
+
+class FeedVarietyRequest(BaseModel):
+    """Request a temporary change in feed variety."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: UUID
+
+
+class FeedVarietyRequestResponse(BaseModel):
+    request_id: UUID
+    user_id: UUID
+    session_id: UUID
+    request_type: str
+    requested_at: datetime

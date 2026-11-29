@@ -1,4 +1,4 @@
-
+﻿
 import { StyleSheet } from 'react-native';
 
 const styles = StyleSheet.create({
@@ -93,6 +93,30 @@ const styles = StyleSheet.create({
     color: '#5DE5E0',
     textAlign: 'center',
     padding: 8,
+  },
+
+  // Feed-level variety request
+  varietyButton: {
+    position: 'absolute',
+    left: 18,
+    bottom: 76,
+    zIndex: 20,
+    paddingHorizontal: 15,
+    paddingVertical: 11,
+    borderRadius: 22,
+    backgroundColor: 'rgba(7, 30, 42, 0.92)',
+    borderWidth: 1,
+    borderColor: '#67E8E4',
+  },
+
+  varietyButtonDisabled: {
+    opacity: 0.55,
+  },
+
+  varietyButtonText: {
+    color: '#F4FBFC',
+    fontSize: 13,
+    fontWeight: '600',
   },
 
   // Feed counter
