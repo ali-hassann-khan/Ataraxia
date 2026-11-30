@@ -1,4 +1,3 @@
-
 import { StyleSheet } from 'react-native';
 
 const styles = StyleSheet.create({
@@ -56,6 +55,37 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 18,
     fontWeight: 'bold',
+  },
+  optionsButton: {
+    position: 'absolute',
+    right: 10,
+    bottom: 180,
+    width: 70,
+    height: 54,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'transparent',
+    zIndex: 21,
+    elevation: 21,
+  },
+  optionsMenu: {
+    position: 'absolute',
+    right: 76,
+    bottom: 188,
+    minWidth: 155,
+    backgroundColor: '#102D3A',
+    borderRadius: 8,
+    zIndex: 22,
+    elevation: 22,
+  },
+  optionsMenuItem: {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  optionsMenuText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '500',
   },
   likeButton: {
     position: 'absolute',

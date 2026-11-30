@@ -1,6 +1,7 @@
 
 """FastAPI routes for feed interaction ingestion."""
 
+import logging
 from uuid import UUID
 
 import psycopg
@@ -21,6 +22,9 @@ from .repository import (
     UnknownVideoError,
 )
 from .service import InteractionService
+
+
+logger = logging.getLogger(__name__)
 
 
 def create_router(current_user):
@@ -74,7 +78,6 @@ def create_router(current_user):
                 detail="Interaction storage is temporarily unavailable.",
             )
 
-        # Do not expose unexpected internal errors or connection details.
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Interaction storage is temporarily unavailable.",
@@ -96,6 +99,7 @@ def create_router(current_user):
                 session_id=request.session_id,
             )
         except Exception as error:
+            logger.exception("Interaction session registration failed")
             handle_repository_error(error)
 
         return SessionRegistrationResponse(
@@ -118,6 +122,7 @@ def create_router(current_user):
                 session_id=session_id,
             )
         except Exception as error:
+            logger.exception("Interaction session close failed")
             handle_repository_error(error)
 
         return SessionCloseResponse(
@@ -140,6 +145,7 @@ def create_router(current_user):
                 events=request.events,
             )
         except Exception as error:
+            logger.exception("Interaction batch ingestion failed")
             handle_repository_error(error)
 
         return InteractionBatchResponse(
