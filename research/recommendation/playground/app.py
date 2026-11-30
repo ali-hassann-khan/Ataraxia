@@ -1,5 +1,6 @@
 """Local Streamlit playground for the completed research components."""
 from collections import Counter
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -49,11 +50,13 @@ class Playground:
         self.ltm = LongTermMemory(catalogue, self.onboarding)
         self.new_session(mode, profile_seed, environment_seed)
 
-    def new_session(self, mode, profile_seed, environment_seed):
+    def new_session(self, mode, profile_seed, environment_seed, *, gap_minutes=None):
+        previous = (self.runner.observable_session.carryover() if gap_minutes is not None else None)
+        config = SimulatorConfig(like=LikeConfig())
         simulator = None
         public = None
         if mode == 'Simulator':
-            simulator = SyntheticSimulator(self.catalogue, SimulatorConfig(like=LikeConfig()))
+            simulator = SyntheticSimulator(self.catalogue, config)
             public = simulator.reset(profile_seed, environment_seed)
         self.session_id = uuid4().hex
         self.mode = mode
@@ -63,7 +66,10 @@ class Playground:
         self.feedback = []
         self.runner = InteractionRunner(self.catalogue, self.retriever, self.onboarding,
                                         self.categories, simulator=simulator, observation=public,
-                                        ltm=self.ltm)
+                                        ltm=self.ltm,
+                                        horizon=min(config.horizon, len(self.catalogue.records)) if public else None,
+                                        previous_session=previous,
+                                        session_gap=timedelta(minutes=gap_minutes) if previous else None)
         self.session_vectors = self.vectors()
 
     @property
@@ -256,6 +262,9 @@ def main():
         mode = st.radio('Feedback mode', ['Manual', 'Simulator'])
         profile_seed = int(st.number_input('Simulator profile seed', min_value=0, value=42))
         environment_seed = int(st.number_input('Simulator environment seed', min_value=0, value=73))
+        carry = st.checkbox('Carry over fatigue to the next session')
+        gap_minutes = st.number_input('Simulated session gap (minutes)', min_value=0, value=30,
+                                      disabled=not carry)
         reset = st.button('Reset user', disabled=not selected)
         new_session = st.button('Start new session')
         st.caption('Reset user applies onboarding changes. A new session clears STM and session history while retaining LTM.')
@@ -266,7 +275,8 @@ def main():
         st.session_state.playground = Playground(catalogue, retriever, selected, mode,
                                                  profile_seed, environment_seed)
     elif new_session:
-        st.session_state.playground.new_session(mode, profile_seed, environment_seed)
+        st.session_state.playground.new_session(
+            mode, profile_seed, environment_seed, gap_minutes=gap_minutes if carry else None)
     playground = st.session_state.playground
     st.caption(f'{playground.mode} feedback · Onboarding: {", ".join(playground.categories)}')
     if playground.simulator_categories:

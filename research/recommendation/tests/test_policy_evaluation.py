@@ -30,7 +30,7 @@ class PolicyEvaluationTests(unittest.TestCase):
                          compare_snapshot(state, policies(42, 73)))
         self.assertEqual(set(row['state']), {
             'step', 'categories', 'recent_feedback', 'served_ids', 'stm_vector', 'ltm_vector',
-            'category_exposure', 'affect_exposure', 'pools', 'union_stm_scores'})
+            'category_exposure', 'affect_exposure', 'pools', 'union_stm_scores', 'observables'})
         self.assertEqual(state.category_exposure, self.public.category_exposure)
         self.assertEqual(state.affect_exposure, self.public.affect_exposure)
         with self.assertRaises(FrozenInstanceError):

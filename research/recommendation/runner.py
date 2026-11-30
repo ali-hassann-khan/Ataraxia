@@ -4,13 +4,15 @@ from numbers import Real
 import numpy as np
 
 from .ltm import LongTermMemory
+from .observable_state import ObservableSession
 from .policy import Feedback, PolicyState, decide
 from .stm import ShortTermMemory
 
 
 class InteractionRunner:
     def __init__(self, catalogue, retriever, onboarding, categories, *,
-                 simulator=None, observation=None, ltm=None):
+                 simulator=None, observation=None, ltm=None, horizon=None,
+                 previous_session=None, session_gap=None, include_observables=True):
         self.catalogue = catalogue
         self.retriever = retriever
         self.stm = ShortTermMemory(catalogue, onboarding)
@@ -19,6 +21,9 @@ class InteractionRunner:
         self._simulator = simulator
         self.observation = observation
         self.feedback = []
+        self.observable_session = ObservableSession(
+            catalogue, horizon=horizon, previous=previous_session, session_gap=session_gap
+        ) if include_observables else None
         self.previous = None
         self.end_reason = None
         self.refresh()
@@ -47,7 +52,8 @@ class InteractionRunner:
         return PolicyState(len(self.feedback) + 1, self.categories, tuple(self.feedback[-10:]),
                            short.watched_ids, short.interest_vector, long.interest_vector,
                            public.category_exposure if public else (),
-                           public.affect_exposure if public else (), pools, tuple(scores.items()))
+                           public.affect_exposure if public else (), pools, tuple(scores.items()),
+                           self.observable_session.snapshot(scores) if self.observable_session else None)
 
     def step_policy(self, policy):
         if self.end_reason:
@@ -83,5 +89,7 @@ class InteractionRunner:
         weight = self.ltm.update(video_id, feedback.watch_ratio, liked=bool(feedback.liked),
                                  immediate_pass=feedback.immediate_pass)
         self.feedback.append(feedback)
+        if self.observable_session is not None:
+            self.observable_session.record(feedback)
         self.refresh()
         return feedback, weight

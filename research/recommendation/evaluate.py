@@ -36,12 +36,14 @@ def replay_snapshot(row, arms):
     return compare_snapshot(PolicyState.from_dict(row['state']), arms)
 
 
-def rollout(catalogue, retriever, policy, seeds, *, config=CONFIG, log=None):
+def rollout(catalogue, retriever, policy, seeds, *, config=CONFIG, log=None, include_observables=True):
     profile, environment, quality = seeds
     simulator = SyntheticSimulator(catalogue, config)
     public = simulator.reset(profile, environment, quality_seed=quality)
     runner = InteractionRunner(catalogue, retriever, public.onboarding_vector, public.categories,
-                               simulator=simulator, observation=public)
+                               simulator=simulator, observation=public,
+                               horizon=min(config.horizon, len(catalogue.records)) or None,
+                               include_observables=include_observables)
     categories = Counter()
     recovery = []
     fallbacks = 0
