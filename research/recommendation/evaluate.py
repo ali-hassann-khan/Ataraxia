@@ -13,6 +13,7 @@ import subprocess
 import numpy as np
 
 from .catalogue import load_local_database
+from .exposure import ExposureConfig
 from .four_pools import FourPoolRetriever, POOL_ORDER
 from .ltm import LTMConfig
 from .policy import FixedPool, PolicyState, decide, policies
@@ -39,14 +40,15 @@ def replay_snapshot(row, arms):
 
 
 def rollout(catalogue, retriever, policy, seeds, *, config=CONFIG, log=None, include_observables=True,
-            reward_config=None):
+            reward_config=None, exposure_config=ExposureConfig()):
     profile, environment, quality = seeds
     simulator = SyntheticSimulator(catalogue, config)
     public = simulator.reset(profile, environment, quality_seed=quality)
     runner = InteractionRunner(catalogue, retriever, public.onboarding_vector, public.categories,
                                simulator=simulator, observation=public,
                                horizon=min(config.horizon, len(catalogue.records)) or None,
-                               include_observables=include_observables, reward_config=reward_config)
+                               include_observables=include_observables, reward_config=reward_config,
+                               exposure_config=exposure_config)
     categories = Counter()
     recovery = []
     fallbacks = 0
@@ -163,7 +165,8 @@ def paired_summary(profiles, environments, treatment, baseline):
 
 
 def run(catalogue, split, write, *, policy_factory=policies, seed_plan=None,
-        profile_config=None, detailed=lambda profile: True, summarize=True, reward_config=None):
+        profile_config=None, detailed=lambda profile: True, summarize=True, reward_config=None,
+        exposure_config=ExposureConfig()):
     """Compare named policy factories against a shared Current baseline."""
     profiles, environments, qualities = seed_plan or SPLITS[split]
     retriever = FourPoolRetriever(catalogue)
@@ -198,6 +201,8 @@ def run(catalogue, split, write, *, policy_factory=policies, seed_plan=None,
                     write(row)
 
             reward_options = {'reward_config': reward_config} if reward_config is not None else {}
+            if exposure_config != ExposureConfig():
+                reward_options['exposure_config'] = exposure_config
             result = rollout(catalogue, retriever, policy, seeds, config=config,
                              log=log if save_details or name == 'Current' else None, **reward_options)
             results.setdefault(name, {})[profile, environment] = result
@@ -235,8 +240,17 @@ def main():
     parser.add_argument('--output', type=Path, help='New local JSONL file')
     parser.add_argument('--profiles-only', action='store_true', help='Summarize initialization without rollouts')
     add_reward_options(parser)
+    parser.add_argument('--exposure', choices=('backend', 'normalized'), default='backend')
+    parser.add_argument('--exposure-k', type=int, default=10)
+    parser.add_argument('--exposure-gamma', type=float, default=.2)
+    parser.add_argument('--exposure-alpha', type=float, default=1)
     args = parser.parse_args()
     reward_config = reward_from_args(parser, args)
+    try:
+        exposure_config = ExposureConfig(args.exposure, args.exposure_k, args.exposure_gamma,
+                                         args.exposure_alpha)
+    except ValueError as error:
+        parser.error(str(error))
     if args.profiles_only and reward_config is not None:
         parser.error('Reward logging requires a rollout output')
     if args.profiles_only == (args.output is not None):
@@ -266,8 +280,9 @@ def main():
                'retrieval': asdict(FourPoolRetriever(catalogue).config),
                'policy_rng': 'SeedSequence([5105, profile, environment]) -> uint32; spawn_key=(step,)',
                'pool_order': POOL_ORDER, 'policy_names': tuple(policies(0, 0)),
+               'exposure_config': asdict(exposure_config),
                **({'reward_config': asdict(reward_config)} if reward_config is not None else {})})
-        run(catalogue, args.split, write, reward_config=reward_config)
+        run(catalogue, args.split, write, reward_config=reward_config, exposure_config=exposure_config)
 
 
 if __name__ == '__main__':

@@ -10,6 +10,7 @@ from backend.user_state.state import build_user_state
 from backend.user_state.topic_saturation import calculate_topic_saturation
 
 from .catalogue import EMOTIONS
+from .exposure import ExposureConfig, normalized_exposure
 
 EPOCH = datetime(2000, 1, 1, tzinfo=timezone.utc)
 TURN_GAP = timedelta(seconds=1)
@@ -60,7 +61,7 @@ def affect_profile(record):
 
 
 class ObservableSession:
-    def __init__(self, catalogue, *, horizon=None, previous=None, session_gap=None):
+    def __init__(self, catalogue, *, horizon=None, previous=None, session_gap=None, exposure_config=ExposureConfig()):
         if (previous is None) != (session_gap is None):
             raise ValueError('Carryover requires both a previous session and an explicit gap')
         if session_gap is not None and session_gap < timedelta(0):
@@ -68,6 +69,7 @@ class ObservableSession:
         if horizon is not None and (type(horizon) is not int or horizon < 1):
             raise ValueError('Horizon must be a positive integer')
         self.catalogue = catalogue
+        self.exposure_config = exposure_config
         self.horizon = horizon
         self.previous = previous
         self.now = previous.ended_at + session_gap if previous else EPOCH
@@ -115,27 +117,16 @@ class ObservableSession:
                 break
             passes += 1
 
-        exposures = state['watch_exposures']
-        exposure_rows = [self.catalogue.id_to_row[row['video_id']] for row in exposures]
-        history = self.catalogue.embeddings[exposure_rows].astype(np.float64)
-        affect_history = [{**row, 'affect': affect_profile(self.catalogue.records[index])}
-                          for row, index in zip(exposures, exposure_rows)]
-        candidates = []
-        for video_id in candidate_ids:
-            index = self.catalogue.id_to_row[video_id]
-            item = self.catalogue.records[index]
-            vector = self.catalogue.embeddings[index].astype(np.float64)
-            if exposures:
-                similarities = np.clip((history @ vector) /
-                                       (np.linalg.norm(history, axis=1) * np.linalg.norm(vector)), -1, 1)
-            else:
-                similarities = ()
-            semantic = calculate_topic_saturation(
-                [{**row, 'similarity': float(score)} for row, score in zip(exposures, similarities)])
-            affective = calculate_affective_saturation(affect_profile(item), affect_history)
-            candidates.append(CandidateObservables(
-                video_id, semantic, affective,
-                calculate_recovery_bonus(state['recovery_need'], item.recovery_suitability)))
+        candidate_ids = tuple(candidate_ids)
+        if self.exposure_config.formulation == 'normalized':
+            scores = normalized_exposure(self.catalogue, candidate_ids,
+                                         [row.video_id for row in self.feedback], self.exposure_config)
+        else:
+            scores = self.backend_exposure(candidate_ids, state['watch_exposures'])
+        candidates = tuple(
+            CandidateObservables(video_id, semantic, affective, calculate_recovery_bonus(
+                state['recovery_need'], self.catalogue.records[self.catalogue.id_to_row[video_id]].recovery_suitability))
+            for video_id, (semantic, affective) in zip(candidate_ids, scores, strict=True))
 
         available = ['fatigue_risk', 'recovery_need', 'consecutive_passes',
                      'semantic_saturation', 'affective_saturation', 'recovery_bonus']
@@ -165,3 +156,22 @@ class ObservableSession:
             recent_impressions=len(recent), observable_likes=len(likes), consecutive_passes=passes,
             session_progress=min(1.0, len(self.feedback) / self.horizon) if self.horizon else None,
             available_features=tuple(available), candidates=tuple(candidates))
+
+    def backend_exposure(self, candidate_ids, exposures):
+        exposure_rows = [self.catalogue.id_to_row[row['video_id']] for row in exposures]
+        history = self.catalogue.embeddings[exposure_rows].astype(np.float64)
+        affect_history = [{**row, 'affect': affect_profile(self.catalogue.records[index])}
+                          for row, index in zip(exposures, exposure_rows)]
+        for video_id in candidate_ids:
+            index = self.catalogue.id_to_row[video_id]
+            item = self.catalogue.records[index]
+            vector = self.catalogue.embeddings[index].astype(np.float64)
+            if exposures:
+                similarities = np.clip((history @ vector) /
+                                       (np.linalg.norm(history, axis=1) * np.linalg.norm(vector)), -1, 1)
+            else:
+                similarities = ()
+            semantic = calculate_topic_saturation(
+                [{**row, 'similarity': float(score)} for row, score in zip(exposures, similarities)])
+            affective = calculate_affective_saturation(affect_profile(item), affect_history)
+            yield semantic, affective

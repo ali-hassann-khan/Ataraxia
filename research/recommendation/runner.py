@@ -3,6 +3,7 @@ from numbers import Real
 
 import numpy as np
 
+from .exposure import ExposureConfig
 from .ltm import LongTermMemory
 from .observable_state import ObservableSession
 from .policy import Feedback, PolicyState, decide
@@ -14,7 +15,7 @@ class InteractionRunner:
     def __init__(self, catalogue, retriever, onboarding, categories, *,
                  simulator=None, observation=None, ltm=None, horizon=None,
                  previous_session=None, session_gap=None, include_observables=True,
-                 reward_config: RewardConfig | None = None):
+                 reward_config: RewardConfig | None = None, exposure_config=ExposureConfig()):
         self.catalogue = catalogue
         self.retriever = retriever
         self.stm = ShortTermMemory(catalogue, onboarding)
@@ -28,7 +29,8 @@ class InteractionRunner:
         self.reward_config = reward_config
         self.rewards = []
         self.observable_session = ObservableSession(
-            catalogue, horizon=horizon, previous=previous_session, session_gap=session_gap
+            catalogue, horizon=horizon, previous=previous_session, session_gap=session_gap,
+            exposure_config=exposure_config
         ) if include_observables else None
         self.previous = None
         self.end_reason = None
