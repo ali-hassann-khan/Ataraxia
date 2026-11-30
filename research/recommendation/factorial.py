@@ -17,6 +17,7 @@ from .evaluate import CONFIG, report, run
 from .four_pools import FourPoolRetriever
 from .ltm import LTMConfig
 from .policy import UniformAvailable, policies
+from .reward import add_reward_options, reward_from_args
 from .stm import STMConfig
 
 AXES = {
@@ -93,7 +94,7 @@ def freeze(root):
             raise ValueError('Frozen design differs. Use a new directory for a different design.')
 
 
-def manifest(catalogue, design, condition, full):
+def manifest(catalogue, design, condition, full, reward_config=None):
     catalogue_hash = sha256(catalogue.embeddings.tobytes())
     for record in catalogue.records:
         catalogue_hash.update(encoded(asdict(record)).encode())
@@ -111,13 +112,14 @@ def manifest(catalogue, design, condition, full):
                                 ('OPENBLAS_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS', 'OMP_NUM_THREADS')},
         'simulator': asdict(CONFIG), 'stm': asdict(STMConfig()), 'ltm': asdict(LTMConfig()),
         'retrieval': asdict(FourPoolRetriever(catalogue).config),
+        **({'reward_config': asdict(reward_config)} if reward_config is not None else {}),
         'policy_seed_encoding': '(prefix << 64) | (profile << 32) | environment',
     }
 
 
-def execute(root, design, condition, first, stop, full):
+def execute(root, design, condition, first, stop, full, reward_config=None):
     catalogue = load_local_database()
-    metadata = manifest(catalogue, design, condition, full)
+    metadata = manifest(catalogue, design, condition, full, reward_config)
     directory = root / design['split'] / condition
     directory.mkdir(parents=True, exist_ok=True)
     profiles = tuple(sorted(map(int, design['assignments'])))
@@ -138,7 +140,8 @@ def execute(root, design, condition, first, stop, full):
                            design['environment'], design['quality']),
                 profile_config=(lambda profile: configuration(design['assignments'][str(profile)]))
                 if condition == 'heterogeneous' else None,
-                detailed=lambda profile: full or profile in detailed, summarize=False)
+                detailed=lambda profile: full or profile in detailed, summarize=False,
+                reward_config=reward_config)
 
         publish(path, produce)
         print(f'Completed {condition} batch {batch:03}', flush=True)
@@ -200,7 +203,11 @@ def main():
     parser.add_argument('--stop-batch', type=int, default=4096 // BATCH_SIZE)
     parser.add_argument('--full', action='store_true')
     parser.add_argument('--confirm-final', action='store_true')
+    add_reward_options(parser)
     args = parser.parse_args()
+    reward_config = reward_from_args(parser, args)
+    if args.command != 'run' and reward_config is not None:
+        parser.error('Reward settings apply only to run')
     if args.command == 'freeze':
         freeze(args.root)
         return
@@ -212,7 +219,8 @@ def main():
     if encoded(design) != encoded(plan(args.split)):
         parser.error('Frozen assignment does not match this design version')
     if args.command == 'run':
-        execute(args.root, design, args.condition, args.first_batch, args.stop_batch, args.full)
+        execute(args.root, design, args.condition, args.first_batch, args.stop_batch, args.full,
+                reward_config=reward_config)
     else:
         summarize(args.root, design, args.condition)
 

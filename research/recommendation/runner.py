@@ -6,13 +6,15 @@ import numpy as np
 from .ltm import LongTermMemory
 from .observable_state import ObservableSession
 from .policy import Feedback, PolicyState, decide
+from .reward import RewardConfig, calculate_reward, selected_costs
 from .stm import ShortTermMemory
 
 
 class InteractionRunner:
     def __init__(self, catalogue, retriever, onboarding, categories, *,
                  simulator=None, observation=None, ltm=None, horizon=None,
-                 previous_session=None, session_gap=None, include_observables=True):
+                 previous_session=None, session_gap=None, include_observables=True,
+                 reward_config: RewardConfig | None = None):
         self.catalogue = catalogue
         self.retriever = retriever
         self.stm = ShortTermMemory(catalogue, onboarding)
@@ -21,6 +23,10 @@ class InteractionRunner:
         self._simulator = simulator
         self.observation = observation
         self.feedback = []
+        if reward_config is not None and not include_observables:
+            raise ValueError('Reward logging requires observables')
+        self.reward_config = reward_config
+        self.rewards = []
         self.observable_session = ObservableSession(
             catalogue, horizon=horizon, previous=previous_session, session_gap=session_gap
         ) if include_observables else None
@@ -62,13 +68,19 @@ class InteractionRunner:
             raise ValueError('Automatic stepping requires a simulator session')
         state = self.state()
         decision = decide(policy, state)
-        return state, decision, self.step(decision.video_id)
+        costs = selected_costs(state, decision.video_id) if self.reward_config is not None else None
+        return state, decision, self._step(decision.video_id, costs)
 
     def step(self, video_id, *, ratio=None, liked=False, immediate_pass=False):
         if self.end_reason:
             raise ValueError('The session has ended')
         if video_id not in {item.video_id for pool in self.current.pools for item in pool.candidates}:
             raise ValueError('Choose an available candidate')
+        costs = (self.observable_session.snapshot((video_id,)).candidates[0]
+                 if self.reward_config is not None else None)
+        return self._step(video_id, costs, ratio=ratio, liked=liked, immediate_pass=immediate_pass)
+
+    def _step(self, video_id, costs, *, ratio=None, liked=False, immediate_pass=False):
         if self._simulator is not None:
             result = self._simulator.step(video_id)
             feedback = Feedback(video_id, result.watch_duration, result.watch_ratio,
@@ -85,6 +97,8 @@ class InteractionRunner:
             record = self.catalogue.records[self.catalogue.id_to_row[video_id]]
             feedback = Feedback(video_id, ratio * float(record.duration_seconds or 0), ratio,
                                 ratio == 1, immediate_pass, liked and not immediate_pass)
+        if costs is not None:
+            self.rewards.append(calculate_reward(feedback, costs, self.reward_config))
         self.stm.update(video_id, feedback.watch_ratio, liked=bool(feedback.liked))
         weight = self.ltm.update(video_id, feedback.watch_ratio, liked=bool(feedback.liked),
                                  immediate_pass=feedback.immediate_pass)
