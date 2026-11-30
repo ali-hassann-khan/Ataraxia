@@ -7,7 +7,8 @@ export type InteractionEventType =
   | 'skip'
   | 'rewatch'
   | 'like'
-  | 'unlike';
+  | 'unlike'
+  | 'not_interested';
 
 export type InteractionMetadata = {
   [key: string]: string | number | boolean | null;

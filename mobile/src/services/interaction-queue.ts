@@ -17,6 +17,7 @@ const ALLOWED_EVENT_TYPES: InteractionEventType[] = [
   'rewatch',
   'like',
   'unlike',
+  'not_interested',
 ];
 
 const ALLOWED_METADATA_KEYS = [
