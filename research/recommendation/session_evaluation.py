@@ -60,7 +60,9 @@ def archived_source_hash(*, phase45):
     for folder in (ROOT/'research/recommendation', ROOT/'backend/user_state'):
         for path in sorted(folder.rglob('*.py')):
             relative = path.relative_to(ROOT)
-            if ({'tests', 'local'} & set(relative.parts) or path.resolve() == Path(__file__).resolve()
+            if ({'tests', 'local'} & set(relative.parts)
+                    or relative.as_posix() in ('research/recommendation/session_evaluation.py',
+                                               'research/recommendation/variable_length_experiment.py')
                     or (phase45 and path.name in PHASE6_FILES)):
                 continue
             data = path.read_bytes()
@@ -196,8 +198,12 @@ def prefix_outcome(feedback, rewards, backend_costs):
 
 def evaluate(name, run, index, seeds):
     catalogue, retriever, configs, source, _, _ = worker
-    model = policy_for(name, run, seeds)
-    sim = SyntheticSimulator(catalogue, replace(configs[index], horizon=max(LENGTHS)))
+    return evaluate_prefixes(catalogue, retriever, configs[index], source, policy_for(name, run, seeds),
+                             index, seeds, LENGTHS)
+
+
+def evaluate_prefixes(catalogue, retriever, config, source, model, index, seeds, lengths):
+    sim = SyntheticSimulator(catalogue, replace(config, horizon=max(lengths)))
     public = sim.reset(*seeds[:2], quality_seed=seeds[2])
     runner = InteractionRunner(catalogue, retriever, public.onboarding_vector, public.categories,
                                simulator=sim, observation=public, horizon=30,
@@ -214,10 +220,10 @@ def evaluate(name, run, index, seeds):
         counts[POOL_ORDER[decision.action]] += 1
         ids.append(decision.video_id)
         backend.record(feedback)
-        if len(ids) in LENGTHS:
+        if len(ids) in lengths:
             prefixes[str(len(ids))] = {**prefix_outcome(runner.feedback, runner.rewards, costs),
                                        'action_counts': dict(counts)}
-    require(len(ids)==max(LENGTHS), 'Session ended before the requested evaluation horizon')
+    require(len(ids)==max(lengths), 'Session ended before the requested evaluation horizon')
     return {'seeds': seeds, 'index': index, 'telemetry': steps, 'served_ids': ids, 'prefixes': prefixes}
 
 
