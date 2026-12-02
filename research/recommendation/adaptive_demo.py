@@ -31,14 +31,14 @@ def reference_and_adaptive(reference):
     }
 
 
-def episode(catalogue, retriever, policy, seeds, config, exposure_name, write):
+def episode(catalogue, retriever, policy, seeds, config, exposure_name, write, *, reward_config=None):
     secondary = 'hybrid' if exposure_name == 'backend' else 'backend'
     history = ObservableSession(catalogue, exposure_config=EXPOSURES[secondary])
     actions, fallbacks, reasons = Counter(), Counter(), Counter()
     exposure_totals = {name: np.zeros(2) for name in EXPOSURES}
     fallback_steps = 0
 
-    def log(state, decision, feedback, weight, observation):
+    def log(state, decision, feedback, weight, observation, reward=None):
         nonlocal fallback_steps
         primary_costs = selected_costs(state, decision.video_id)
         secondary_costs = history.snapshot((decision.video_id,)).candidates[0]
@@ -62,12 +62,13 @@ def episode(catalogue, retriever, policy, seeds, config, exposure_name, write):
             fallbacks.update(POOL_ORDER[i] for i in preferred)
         write({'type': 'decision', 'step': state.step, 'decision': asdict(decision),
                'availability': state.availability, 'exposure': costs, 'feedback': asdict(feedback),
+               **({'reward': asdict(reward)} if reward is not None else {}),
                'reason': reason, 'fallback_from': [POOL_ORDER[i] for i in preferred],
                'memberships': [POOL_ORDER[i] for i, _ in state.candidate_union[decision.video_id]]})
         history.record(feedback)
 
     outcomes = rollout(catalogue, retriever, policy, seeds, config=config, log=log,
-                       exposure_config=EXPOSURES[exposure_name])
+                       exposure_config=EXPOSURES[exposure_name], reward_config=reward_config)
     count = outcomes['impressions']
     return {'outcomes': outcomes, 'measured_exposure': {
                 key: (total / count).tolist() for key, total in exposure_totals.items()},
