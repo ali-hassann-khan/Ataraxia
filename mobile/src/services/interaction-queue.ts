@@ -21,6 +21,8 @@ const ALLOWED_EVENT_TYPES: InteractionEventType[] = [
 ];
 
 const ALLOWED_METADATA_KEYS = [
+  'decision_id',
+  'feed_strategy',
   'video_duration_ms',
   'watch_percentage',
   'skip_classification',
@@ -242,7 +244,7 @@ export class PersistentInteractionQueue {
 
       const updatedEvents = [...this.events, event];
 
-      if (updatedEvents.length > MAX_PENDING_EVENTS) {
+      if (updatedEvents.length > MAX_PENDING_EVENTS && !updatedEvents.some(e => e.metadata?.decision_id)) {
         updatedEvents.shift();
         console.warn(
           '[Ataraxia Interaction] Queue limit reached; oldest event discarded.'
@@ -303,6 +305,27 @@ export class PersistentInteractionQueue {
       );
 
       await this.save(updatedEvents);
+    });
+  }
+
+  async deferClose(session: string): Promise<void> {
+    await this.enqueue(async () => {
+      const key = this.storageKey + '/close';
+      const sessions: string[] = JSON.parse(await AsyncStorage.getItem(key) ?? '[]');
+      if (!sessions.includes(session)) await AsyncStorage.setItem(key, JSON.stringify([...sessions, session]));
+    });
+  }
+
+  async finishClosures(close: (session: string) => Promise<unknown>): Promise<void> {
+    await this.enqueue(async () => {
+      const key = this.storageKey + '/close';
+      let sessions: string[] = JSON.parse(await AsyncStorage.getItem(key) ?? '[]');
+      for (const id of sessions) {
+        if (this.events.some(event => event.session_id === id)) continue;
+        await close(id);
+        sessions = sessions.filter(s => s !== id);
+        await AsyncStorage.setItem(key, JSON.stringify(sessions));
+      }
     });
   }
 

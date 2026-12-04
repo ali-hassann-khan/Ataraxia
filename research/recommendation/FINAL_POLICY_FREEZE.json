@@ -1,0 +1,143 @@
+{
+  "catalogue": "031f6cee5973f341080d6273a131a96e4b89902a19c847d123cf5ee3225e63c5",
+  "checkpoint_rule": "final 3072 episodes for each architecture and each replicate; no ranking or ensemble",
+  "checkpoints": {
+    "DQN": {
+      "1": {
+        "path": "research/recommendation/local/phase62_development/training/DQN/run-1/episode-3072.pt",
+        "sha256": "cb08cd35cde1adee4d008f49d77e921a22ddab9c37b71722d428e5a71b2eefa1",
+        "transitions": 202750
+      },
+      "2": {
+        "path": "research/recommendation/local/phase62_development/training/DQN/run-2/episode-3072.pt",
+        "sha256": "68f5af18e7ba40c5a41e94bab368ee5882e765a8b02ad33d8d07440a6b6bf0c4",
+        "transitions": 202760
+      },
+      "3": {
+        "path": "research/recommendation/local/phase62_development/training/DQN/run-3/episode-3072.pt",
+        "sha256": "011d686308c6ac2207df7a70937895c41b27e92659b804127d286545803dc2b2",
+        "transitions": 202780
+      }
+    },
+    "FullLinUCB": {
+      "1": {
+        "path": "research/recommendation/local/phase62_development/training/FullLinUCB/run-1/episode-3072.pt",
+        "sha256": "bcfad77eb73d4ee77e2446191e2460ae57c87ea5e528b30ccde59b8ffd974c07",
+        "transitions": 202750
+      },
+      "2": {
+        "path": "research/recommendation/local/phase62_development/training/FullLinUCB/run-2/episode-3072.pt",
+        "sha256": "31e2274803e95df3e228225ca774ca24e98432db7ea41f291d43275b89079484",
+        "transitions": 202760
+      },
+      "3": {
+        "path": "research/recommendation/local/phase62_development/training/FullLinUCB/run-3/episode-3072.pt",
+        "sha256": "16c6aca6fcc70c0ed16d9fb929df2878a8b11a0f9a38cbd4070cbc2aafe4a12c",
+        "transitions": 202780
+      }
+    },
+    "NoBehaviour": {
+      "1": {
+        "path": "research/recommendation/local/phase62_development/training/NoBehaviour/run-1/episode-3072.pt",
+        "sha256": "8feac3158cdeb35a8bb05fcb0a5563a5cd0182844c61e2e52bb75bf20b437822",
+        "transitions": 202750
+      },
+      "2": {
+        "path": "research/recommendation/local/phase62_development/training/NoBehaviour/run-2/episode-3072.pt",
+        "sha256": "f28c4dbd711c4b87fe74a225c50ef3f702833ffaa9012fb2394feaa0c1598b91",
+        "transitions": 202760
+      },
+      "3": {
+        "path": "research/recommendation/local/phase62_development/training/NoBehaviour/run-3/episode-3072.pt",
+        "sha256": "4ffbd75e32467ee4e55b6381a922ee07c5688a9b8286707e56f65d3060a3e185",
+        "transitions": 202780
+      }
+    }
+  },
+  "dqn": {
+    "batch_size": 32,
+    "epsilon_end": 0.05,
+    "epsilon_start": 0.8,
+    "epsilon_steps": 46080,
+    "gamma": 0.95,
+    "gradient_clip": 5.0,
+    "hidden": 48,
+    "learning_rate": 0.001,
+    "replay_capacity": 32768,
+    "target_interval": 100
+  },
+  "dqn_epsilon_steps_by_run": [
+    101375,
+    101380,
+    101390
+  ],
+  "environment_seeds": [
+    810000,
+    810001,
+    810002
+  ],
+  "exposures": {
+    "backend": {
+      "alpha": 1.0,
+      "formulation": "backend",
+      "gamma": 0.2,
+      "k": 10
+    },
+    "hybrid": {
+      "alpha": 0.5,
+      "formulation": "normalized",
+      "gamma": 0.2,
+      "k": 10
+    }
+  },
+  "inference": "Paired differences by profile, matched seeds averaged within profile, 2000 bootstrap draws. Report profile-only and profile-by-replicate intervals. Secondary comparisons are descriptive.",
+  "lengths": [
+    10,
+    30,
+    60,
+    100,
+    130
+  ],
+  "linucb": {
+    "exploration": 0.5,
+    "regularization": 1.0
+  },
+  "model_seeds": [
+    5505,
+    5506,
+    5507
+  ],
+  "numpy": "2.4.6",
+  "phase45_manifest": "b0975c3c493e86195655a92808393769686c5bd4a51beedb9c635539026a5a70",
+  "phase62_manifest": "34b1acd9a7eea68e0e68c3755a5e5ab3852a1d68b598bcf4d27780c622d755c2",
+  "primary": "NoBehaviour",
+  "primary_endpoint": "mean per-impression scalar reward at 130 interactions",
+  "profile_seed_start": 800000,
+  "profiles": 512,
+  "progress_scale": 30,
+  "quality_seeds": [
+    820000,
+    820001,
+    820002
+  ],
+  "reward": {
+    "beta": 0.2,
+    "lambda_aff": 0.2,
+    "lambda_sem": 0.2
+  },
+  "schema": 1,
+  "secondary_endpoints": [
+    "scalar reward at shorter horizons",
+    "engagement",
+    "watch and feedback outcomes",
+    "both exposure definitions",
+    "undiscounted cumulative scalar reward",
+    "action frequencies",
+    "session-stage fatigue and behaviour"
+  ],
+  "serving_replicate": 1,
+  "source": "f92fe7c3442ee6d8bcdf66e8ac6ba9d1b5d1e721c1ff5cfca98556bd3dc02047",
+  "split": "held_out",
+  "split_hash": "b8c298775918d2840e14bb6e045b5e0b848f0a8d40af81dd974ab2916d830841",
+  "torch": "2.5.1"
+}

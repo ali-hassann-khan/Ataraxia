@@ -107,3 +107,44 @@ test('legacy authentication retries expired requests independently', async () =>
   const results = await Promise.all([auth.authenticatedFetch('/a'), auth.authenticatedFetch('/b')]);
   assert.equal(refreshes, 2); assert.equal(results.every(r => r.status === 200), true);
 });
+
+test('adaptive cursor follows finalized decision; preload never requests another decision', async () => {
+  const requests = [];
+  const client = new FeedClient(async path => {
+    requests.push(path);
+    return response({videos:[{video_id:'a', decision_id:'decision-a'}], strategy:'frozen_linucb_run1',
+      total:1, next_cursor:null, media_preload:{video_id:'b', expires_in:300, playback_url:'https://example.invalid/b'}});
+  });
+  const page = await client.page(null, undefined, 'session-a');
+  assert.equal(page.videos[0].decision_id,'decision-a');
+  assert.equal(page.next_cursor,null);
+  await client.playback('b');
+  assert.equal(requests.length,1);
+  await client.page(null, undefined,'session-a','decision-a');
+  assert.match(requests[1], /session_id=session-a&after=decision-a$/);
+});
+
+test('offline adaptive feedback retains decision identity and closes only after acknowledgement', async () => {
+  const store = new Map();
+  const AsyncStorage = {getItem:async k=>store.get(k) ?? null, setItem:async(k,v)=>store.set(k,v)};
+  const {PersistentInteractionQueue} = load('interaction-queue', {require:()=>AsyncStorage});
+  const id = 'aaaa1111-0000-4000-8000-000000000001';
+  const queue = new PersistentInteractionQueue('fixture');
+  await queue.initialize();
+  for (const [i,event_type] of ['impression','watch','like','completion','skip'].entries()) {
+    await queue.add({event_id:id.slice(0,-1)+i, session_id:id, video_id:'A', event_type,
+      occurred_at:new Date().toISOString(),metadata:{decision_id:id,feed_strategy:'frozen_linucb_run1'}});
+  }
+  await queue.deferClose(id);
+  const restored = new PersistentInteractionQueue('fixture');
+  await restored.initialize();
+  const pending = await restored.getPending();
+  assert.equal(pending.length,5);
+  assert.ok(pending.every(e=>e.metadata.decision_id===id));
+  const closes=[];
+  await restored.finishClosures(async s=>closes.push(s));
+  assert.equal(closes.length,0);
+  await restored.acknowledge(pending.map(e=>e.event_id));
+  await restored.finishClosures(async s=>closes.push(s));
+  assert.deepEqual(closes,[id]);
+});

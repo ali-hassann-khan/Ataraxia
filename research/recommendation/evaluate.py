@@ -5,16 +5,19 @@ from dataclasses import asdict
 from hashlib import sha256
 from itertools import product
 import json
+import math
 from pathlib import Path
 import platform
 import subprocess
 
 import numpy as np
-
+ 
 from .catalogue import load_local_database
+from .exposure import ExposureConfig
 from .four_pools import FourPoolRetriever, POOL_ORDER
 from .ltm import LTMConfig
 from .policy import FixedPool, PolicyState, decide, policies
+from .reward import add_reward_options, reward_from_args
 from .runner import InteractionRunner
 from .simulator import LikeConfig, SimulatorConfig, SyntheticSimulator
 from .simulator.profiles import generate_profile
@@ -36,12 +39,16 @@ def replay_snapshot(row, arms):
     return compare_snapshot(PolicyState.from_dict(row['state']), arms)
 
 
-def rollout(catalogue, retriever, policy, seeds, *, config=CONFIG, log=None):
+def rollout(catalogue, retriever, policy, seeds, *, config=CONFIG, log=None, include_observables=True,
+            reward_config=None, exposure_config=ExposureConfig()):
     profile, environment, quality = seeds
     simulator = SyntheticSimulator(catalogue, config)
     public = simulator.reset(profile, environment, quality_seed=quality)
     runner = InteractionRunner(catalogue, retriever, public.onboarding_vector, public.categories,
-                               simulator=simulator, observation=public)
+                               simulator=simulator, observation=public,
+                               horizon=min(config.horizon, len(catalogue.records)) or None,
+                               include_observables=include_observables, reward_config=reward_config,
+                               exposure_config=exposure_config)
     categories = Counter()
     recovery = []
     fallbacks = 0
@@ -54,14 +61,17 @@ def rollout(catalogue, retriever, policy, seeds, *, config=CONFIG, log=None):
         fallbacks += isinstance(policy, FixedPool) and decision.action != policy.action
         duplicates += len({pool[0].video_id for pool in state.pools if pool}) < sum(state.availability)
         if log:
-            log(state, decision, feedback, weight, runner.observation)
+            args = (state, decision, feedback, weight, runner.observation)
+            if reward_config is not None:
+                args += (runner.rewards[-1],)
+            log(*args)
     feedback = runner.feedback
     total = len(feedback)
     observed_likes = [item.liked for item in feedback if item.liked is not None]
     category_order = [catalogue.records[catalogue.id_to_row[item.video_id]].category for item in feedback]
     repeats = sum(a == b for a, b in zip(category_order, category_order[1:]))
     observation = runner.observation
-    return {
+    outcomes = {
         'impressions': total, 'mean_watch_ratio': sum(item.watch_ratio for item in feedback) / total if total else None,
         'watch_seconds': sum(item.watch_duration for item in feedback),
         'completions': sum(item.completed for item in feedback),
@@ -73,6 +83,24 @@ def rollout(catalogue, retriever, policy, seeds, *, config=CONFIG, log=None):
         'category_exposure': observation.category_exposure, 'affect_exposure': observation.affect_exposure,
         'fallbacks': fallbacks, 'duplicate_head_steps': duplicates, 'end_reason': runner.end_reason,
     }
+
+    if reward_config is not None:
+        outcomes['reward'] = summarize_rewards(runner.rewards)
+    return outcomes
+
+
+def summarize_rewards(rewards):
+    summary = {'interactions': len(rewards), 'missing_likes': sum(r.like_missing for r in rewards)}
+    for field in ('engagement_reward', 'semantic_cost', 'affective_cost', 'scalar_reward'):
+        values = [getattr(reward, field) for reward in rewards]
+        scale = max(map(abs, values), default=0)
+        mean = (scale * (math.fsum(value / scale for value in values) / len(values))
+                if scale else 0.0)
+        summary[field] = {
+            'mean': mean if values else None,
+            'min': min(values, default=None), 'max': max(values, default=None),
+        }
+    return summary
 
 
 def profile_distribution(catalogue, split):
@@ -137,7 +165,8 @@ def paired_summary(profiles, environments, treatment, baseline):
 
 
 def run(catalogue, split, write, *, policy_factory=policies, seed_plan=None,
-        profile_config=None, detailed=lambda profile: True, summarize=True):
+        profile_config=None, detailed=lambda profile: True, summarize=True, reward_config=None,
+        exposure_config=ExposureConfig()):
     """Compare named policy factories against a shared Current baseline."""
     profiles, environments, qualities = seed_plan or SPLITS[split]
     retriever = FourPoolRetriever(catalogue)
@@ -152,7 +181,7 @@ def run(catalogue, split, write, *, policy_factory=policies, seed_plan=None,
         if arms.get('Current') != FixedPool(0):
             raise ValueError('Paired comparisons require a named Current fixed-pool baseline')
         for name, policy in arms.items():
-            def log(state, decision, feedback, weight, observation):
+            def log(state, decision, feedback, weight, observation, reward=None):
                 nonlocal snapshots
                 choices = None
                 if name == 'Current':
@@ -165,12 +194,17 @@ def run(catalogue, split, write, *, policy_factory=policies, seed_plan=None,
                            'availability': state.availability, 'decision': asdict(decision),
                            'outcome': asdict(feedback), 'ltm_feedback_weight': weight,
                            'next_observation': asdict(observation)}
+                    if reward is not None:
+                        row['reward'] = asdict(reward)
                     if choices is not None:
                         row['same_history_choices'] = {key: asdict(value) for key, value in choices.items()}
                     write(row)
 
+            reward_options = {'reward_config': reward_config} if reward_config is not None else {}
+            if exposure_config != ExposureConfig():
+                reward_options['exposure_config'] = exposure_config
             result = rollout(catalogue, retriever, policy, seeds, config=config,
-                             log=log if save_details or name == 'Current' else None)
+                             log=log if save_details or name == 'Current' else None, **reward_options)
             results.setdefault(name, {})[profile, environment] = result
             write({'type': 'episode', 'seeds': seeds, 'policy': name, 'outcomes': result})
     write({'type': 'same_history_summary', 'source': 'Current', 'snapshots': snapshots,
@@ -205,7 +239,20 @@ def main():
     parser.add_argument('--split', choices=SPLITS, default='development')
     parser.add_argument('--output', type=Path, help='New local JSONL file')
     parser.add_argument('--profiles-only', action='store_true', help='Summarize initialization without rollouts')
+    add_reward_options(parser)
+    parser.add_argument('--exposure', choices=('backend', 'normalized'), default='backend')
+    parser.add_argument('--exposure-k', type=int, default=10)
+    parser.add_argument('--exposure-gamma', type=float, default=.2)
+    parser.add_argument('--exposure-alpha', type=float, default=1)
     args = parser.parse_args()
+    reward_config = reward_from_args(parser, args)
+    try:
+        exposure_config = ExposureConfig(args.exposure, args.exposure_k, args.exposure_gamma,
+                                         args.exposure_alpha)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.profiles_only and reward_config is not None:
+        parser.error('Reward logging requires a rollout output')
     if args.profiles_only == (args.output is not None):
         parser.error('Specify exactly one of --profiles-only or --output')
     catalogue = load_local_database()
@@ -232,8 +279,10 @@ def main():
                'simulator': asdict(CONFIG), 'stm': asdict(STMConfig()), 'ltm': asdict(LTMConfig()),
                'retrieval': asdict(FourPoolRetriever(catalogue).config),
                'policy_rng': 'SeedSequence([5105, profile, environment]) -> uint32; spawn_key=(step,)',
-               'pool_order': POOL_ORDER, 'policy_names': tuple(policies(0, 0))})
-        run(catalogue, args.split, write)
+               'pool_order': POOL_ORDER, 'policy_names': tuple(policies(0, 0)),
+               'exposure_config': asdict(exposure_config),
+               **({'reward_config': asdict(reward_config)} if reward_config is not None else {})})
+        run(catalogue, args.split, write, reward_config=reward_config, exposure_config=exposure_config)
 
 
 if __name__ == '__main__':

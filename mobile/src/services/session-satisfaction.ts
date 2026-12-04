@@ -1,4 +1,4 @@
-﻿import { authenticatedFetch } from '@/services/auth';
+import { authenticatedFetch } from '@/services/auth';
 import { registerInteractionSession } from '@/services/interaction-uploader';
 
 export type SessionSatisfactionRatings = {

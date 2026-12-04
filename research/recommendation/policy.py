@@ -6,6 +6,7 @@ from typing import Protocol
 import numpy as np
 
 from .four_pools import POOL_ORDER
+from .observable_state import SessionObservables
 from .retrieval import AffectFeatures, Candidate, StrategyEligibility
 
 
@@ -33,6 +34,7 @@ class PolicyState:
     affect_exposure: tuple[float, ...]
     pools: tuple[tuple[Candidate, ...], ...]
     union_stm_scores: tuple[tuple[str, float], ...]
+    observables: SessionObservables | None = None
 
     @property
     def availability(self) -> tuple[bool, bool, bool, bool]:
@@ -64,7 +66,8 @@ class PolicyState:
                    tuple(data['served_ids']), tuple(data['stm_vector']), tuple(data['ltm_vector']),
                    tuple(map(tuple, data['category_exposure'])), tuple(data['affect_exposure']),
                    tuple(tuple(map(candidate, pool)) for pool in data['pools']),
-                   tuple(map(tuple, data['union_stm_scores'])))
+                   tuple(map(tuple, data['union_stm_scores'])),
+                   SessionObservables.from_dict(data['observables']) if data.get('observables') else None)
 
 
 class PoolSelector(Protocol):

@@ -63,7 +63,7 @@ class FactorialTests(unittest.TestCase):
                                   observation=public).state()
         self.assertEqual(set(asdict(state)), {'step', 'categories', 'recent_feedback', 'served_ids',
                                               'stm_vector', 'ltm_vector', 'category_exposure',
-                                              'affect_exposure', 'pools', 'union_stm_scores'})
+                                              'affect_exposure', 'pools', 'union_stm_scores', 'observables'})
         serialized_keys = json.dumps(asdict(state))
         for private in ('start_intercept', 'repetition_weight', 'propensity', 'quality_seed',
                         'completion_probability', 'latent'):

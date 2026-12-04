@@ -138,10 +138,10 @@ export async function uploadInteractionBatch(
 }
 
 export async function closeInteractionSession(
-  sessionId: string
+  sessionId: string, adaptive = false
 ): Promise<SessionCloseResponse> {
   const response = await authenticatedFetch(
-    `/interactions/sessions/${encodeURIComponent(sessionId)}/close`,
+    `/interactions/sessions/${encodeURIComponent(sessionId)}/close${adaptive ? '?adaptive=true' : ''}`,
     {
       method: 'POST',
       headers: {
@@ -180,6 +180,10 @@ export async function flushPendingInteractions(
     const events = await queue.getPending(50);
 
     if (events.length === 0) {
+      await queue.finishClosures(async session => {
+        await registerInteractionSession(session);
+        await closeInteractionSession(session, true);
+      });
       return totalAccepted;
     }
 
