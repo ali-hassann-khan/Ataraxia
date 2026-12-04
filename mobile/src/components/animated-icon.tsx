@@ -1,11 +1,11 @@
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Animated, StyleSheet, Text, View, } from 'react-native';
 import * as SplashScreen from 'expo-splash-screen';
 
 export function AnimatedSplashOverlay() {
   const [visible, setVisible] = useState(true);
-  const opacity = useRef(new Animated.Value(1)).current;
+  const [opacity] = useState(() => new Animated.Value(1));
 
   useEffect(() => {
     let cancelled = false;

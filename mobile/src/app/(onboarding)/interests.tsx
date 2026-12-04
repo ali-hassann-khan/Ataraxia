@@ -23,7 +23,7 @@ function getErrorMessage(data: any, fallback: string): string {
 }
 
 function InterestsSkeleton() {
-  const shimmer = useRef(new Animated.Value(0)).current;
+  const [shimmer] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
     const animation = Animated.loop(
@@ -94,6 +94,13 @@ export default function InterestsScreen() {
   const [preferencesLoaded, setPreferencesLoaded] = useState(false);
   const [reload, setReload] = useState(0);
 
+  function retryLoading() {
+    setLoading(true);
+    setPreferencesLoaded(false);
+    setError('');
+    setReload(value => value + 1);
+  }
+
   const submitting = useRef(false);
   const mounted = useRef(false);
 
@@ -109,9 +116,7 @@ export default function InterestsScreen() {
     let active = true;
     const controller = new AbortController();
 
-    setLoading(true);
-    setPreferencesLoaded(false);
-    setError('');
+
 
     loadPreferenceSelection(
       path =>
@@ -285,7 +290,7 @@ export default function InterestsScreen() {
             onPress={() =>
               preferencesLoaded
                 ? saveInterests()
-                : setReload(value => value + 1)
+                : retryLoading()
             }
           >
             <Text style={styles.retryText}>Retry</Text>

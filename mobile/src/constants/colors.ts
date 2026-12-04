@@ -1,4 +1,4 @@
-﻿export const Colors = {
+export const Colors = {
   // Brand and buttons
   accent: '#67E8E4',
   accentText: '#06212C',

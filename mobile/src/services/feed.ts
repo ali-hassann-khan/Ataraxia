@@ -2,6 +2,9 @@
 export type Candidate = {
   video_id: string;
   title: string | null;
+  decision_id?: string;
+  strategy?: string;
+  preload_url?: string;
   category_name: string;
 };
 
@@ -97,11 +100,12 @@ export class FeedClient
     }
   }
 
-  async page(cursor: string | null, signal?: AbortSignal): Promise<FeedPage> 
+  async page(cursor: string | null, signal?: AbortSignal, session?: string, after?: string): Promise<FeedPage> 
   {
     const started = this.now();
 
-    const data = await this.json('/recommendations/feed?page_size=' + (cursor ? '45&cursor=' + encodeURIComponent(cursor) : '5'), signal);
+    const data = await this.json('/recommendations/feed?page_size=' + (cursor ? '45&cursor=' + encodeURIComponent(cursor) : '5') +
+      (!cursor && session ? '&session_id=' + encodeURIComponent(session) + (after ? '&after=' + encodeURIComponent(after) : '') : ''), signal);
 
     if (!Array.isArray(data.videos) || data.videos.some((item: Candidate) => !item || typeof item.video_id !== 'string') || !Number.isInteger(data.total) ||
       data.total < 0 || data.total > 50 || (data.next_cursor !== null && typeof data.next_cursor !== 'string')) 
@@ -114,6 +118,15 @@ export class FeedClient
       this.cachePlayback( data.videos[0].video_id, data.initial_playback, started);
     }
 
+    if (data.strategy === 'frozen_linucb_run1' && data.videos.length &&
+        (data.videos.length !== 1 || !data.videos[0].decision_id || data.next_cursor)) {
+      throw new Error('Invalid adaptive decision.');
+    }
+    if (data.media_preload && data.videos[0]) {
+      this.cachePlayback(data.media_preload.video_id, data.media_preload, started);
+      data.videos[0].preload_url = data.media_preload.playback_url;
+    }
+    for (const item of data.videos) item.strategy = data.strategy;
     return data;
   }
 

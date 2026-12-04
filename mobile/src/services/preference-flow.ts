@@ -51,11 +51,13 @@ export async function loadPreferenceSelection(
   }
 
   const [interests, saved] = await Promise.all([
-    read('/onboarding/interests'),
+    read('/onboarding/interests').then(items => {
+      onCategories?.(items);
+      return items;
+    }),
     read('/users/me/interests'),
   ]);
 
-  onCategories?.(interests);
 
   return {
     interests,

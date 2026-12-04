@@ -90,6 +90,8 @@ class InteractionEventRequest(BaseModel):
             "watch_percentage",
             "skip_classification",
             "replay_type",
+            "decision_id",
+            "feed_strategy",
         }
 
         if set(value) - allowed_keys:
@@ -102,7 +104,12 @@ class InteractionEventRequest(BaseModel):
                 if not math.isfinite(item):
                     raise ValueError("Metadata numbers must be finite.")
 
-            if key == "video_duration_ms":
+            if key == "feed_strategy" and item not in ("balanced_random_metadata_v1", "frozen_linucb_run1"):
+                raise ValueError("Unknown feed strategy.")
+            if key == "decision_id":
+                if not isinstance(item, str) or str(UUID(item)) != item:
+                    raise ValueError("decision_id must be a canonical UUID.")
+            elif key == "video_duration_ms":
                 if item is None:
                     continue
 

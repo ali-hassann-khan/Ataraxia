@@ -1,0 +1,212 @@
+"""Start a disposable Unix-socket-only PostgreSQL cluster; never use an ambient DSN."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from uuid import uuid4
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from backend.recommendation.state_repository import StateRepository
+from research.recommendation.four_pools import FourPoolRetriever
+from research.recommendation.tests.test_simulator import catalogue
+
+
+class PersistenceTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cluster = Path(tmp.name)/'db'
+        subprocess.run(['initdb','-D',cluster,'-U','fixture','-A','trust','--no-locale','-E','UTF8'],check=True,
+                       stdout=subprocess.DEVNULL)
+        subprocess.run(['pg_ctl','-D',cluster,'-l',str(cluster.parent/'log'),'-o',
+                        f"-k '{tmp.name}' -c listen_addresses='' -c fsync=off",'-w','start'],check=True,
+                       stdout=subprocess.DEVNULL)
+        cls.addClassCleanup(subprocess.run,['pg_ctl','-D',cluster,'-m','fast','-w','stop'],
+                            stdout=subprocess.DEVNULL,check=True)
+        cls.connect = staticmethod(lambda: psycopg.connect(host=tmp.name,hostaddr='',port=5432,
+                                                           dbname='postgres',user='fixture'))
+        with cls.connect() as c:
+            c.execute('''CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid primary key);
+                CREATE TABLE videos(video_id text primary key);
+                INSERT INTO videos VALUES ('A'),('B');
+                CREATE TABLE sessions(session_id uuid primary key,user_id uuid,started_at timestamptz DEFAULT now(),ended_at timestamptz);
+                CREATE TABLE interactions(interaction_id uuid primary key,session_id uuid,video_id text,event_type text,
+                    occurred_at timestamptz,watch_duration_ms bigint,metadata jsonb);''')
+            c.commit()
+            c.execute((Path(__file__).resolve().parents[1]/'migrations/010_recommendation_state.sql').read_text())
+
+    def setUp(self):
+        self.user, self.sid = uuid4(), uuid4()
+        self.resources = SimpleNamespace(catalogue=catalogue())
+        self.resources.retriever = FourPoolRetriever(self.resources.catalogue)
+        self.repo = StateRepository(self.resources,self.connect)
+        with self.connect() as c:
+            c.execute('INSERT INTO auth.users VALUES (%s)',(self.user,))
+        self.new_session(self.sid)
+
+    def new_session(self,sid):
+        with self.connect() as c:
+            c.execute('INSERT INTO sessions(session_id,user_id) VALUES (%s,%s)',(sid,self.user))
+        self.repo.register(self.user,sid,['Other'])
+
+    def event(self,session,decision,kind,ms=None):
+        eid=uuid4()
+        with self.connect() as c:
+            c.execute("INSERT INTO interactions(interaction_id,session_id,video_id,event_type,occurred_at,watch_duration_ms,metadata) VALUES (%s,%s,'A',%s,clock_timestamp(),%s,%s)",
+                      (eid,session,kind,ms,Jsonb({'decision_id':str(decision)})))
+        return eid
+
+    def prepare(self,sid):
+        d=uuid4()
+        _,_,v=self.repo.snapshot(self.user,sid)
+        args=(self.user,sid,d,v,0,'A',[0.]*19,.1,.2)
+        self.repo.recommend(*args)
+        self.repo.recommend(*args)
+        self.assertEqual(self.repo.snapshot(self.user,sid)[0]['served'],[])
+        e=self.event(sid,d,'impression')
+        self.repo.display(self.user,sid,d,e)
+        self.repo.display(self.user,sid,d,e)
+        self.event(sid,d,'watch',3000)
+        self.event(sid,d,'like')
+        terminal=self.event(sid,d,'skip',3000)
+        return d,terminal
+
+    def test_replay_restart_carryover_and_late_unlike(self):
+        d,t=self.prepare(self.sid)
+        finish=lambda _: self.repo.finalize(self.user,self.sid,d,t,like_observable=True)
+        with ThreadPoolExecutor(2) as pool:
+            a,b=pool.map(finish,range(2))
+        self.assertEqual(a,b)
+        self.assertAlmostEqual(a['scalar_reward'],.8*.25+.2-.2*.1-.2*.2)
+        self.event(self.sid,d,'unlike')
+        self.assertEqual(finish(0),a)
+        repo=StateRepository(self.resources,self.connect)
+        state,ltm,versions=repo.snapshot(self.user,self.sid)
+        self.assertEqual((state['count'],state['watch_ms'],state['served'],versions),(1,3000,['A'],(2,1)))
+        self.assertNotEqual(ltm,state['onboarding'])
+        self.assertAlmostEqual(state['category'][self.resources.catalogue.records[0].category],.05)
+        with self.connect() as c:
+            c.execute('UPDATE sessions SET ended_at=now() WHERE session_id=%s',(self.sid,))
+            c.execute('UPDATE sessions SET ended_at=NULL WHERE session_id=%s',(self.sid,))
+        repo.register(self.user,self.sid,[])  # No fresh onboarding input is needed on a retry.
+        with self.assertRaises(ValueError):
+            repo.recommend(self.user,self.sid,uuid4(),versions,1,'B',[0.]*19,.1,.2)
+        sid=uuid4()
+        self.new_session(sid)
+        fresh,new_ltm,_=repo.snapshot(self.user,sid)
+        self.assertEqual(new_ltm,ltm)
+        self.assertEqual((fresh['stm'],fresh['count']),(fresh['onboarding'],0))
+        self.assertGreater(fresh['fatigue'],0)
+
+    def test_concurrent_sessions_and_transaction_rollback(self):
+        sid=uuid4()
+        self.new_session(sid)
+        jobs=[(s,*self.prepare(s)) for s in (self.sid,sid)]
+        with self.assertRaises(ValueError):
+            self.repo.finalize(self.user,*jobs[0][:2],uuid4(),like_observable=True)
+        self.assertEqual(self.repo.snapshot(self.user,self.sid)[0]['count'],0)
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(lambda args:self.repo.finalize(self.user,*args,like_observable=True),jobs))
+        for s in (self.sid,sid):
+            state,_,versions=self.repo.snapshot(self.user,s)
+            self.assertEqual((state['count'],versions),(1,(2,2)))
+
+    def test_like_reversal_before_terminal_and_atomic_failure(self):
+        sid=self.sid
+        d=uuid4()
+        args=(self.user,sid,d,(0,0),0,'A',[0.]*19,.1,.2)
+        self.repo.recommend(*args)
+        self.repo.display(self.user,sid,d,self.event(sid,d,'impression'))
+        self.event(sid,d,'like')
+        self.event(sid,d,'unlike')
+        t=self.event(sid,d,'skip',3000)
+        before=self.repo.snapshot(self.user,sid)
+        # Fail the last write after both memory updates, then retry successfully.
+        with self.connect() as c:
+            c.execute('ALTER TABLE policy_decisions ADD CONSTRAINT fail_receipt CHECK (terminal_event IS NULL) NOT VALID')
+        try:
+            with self.assertRaises(psycopg.errors.CheckViolation):
+                self.repo.finalize(self.user,sid,d,t,like_observable=True)
+            self.assertEqual(self.repo.snapshot(self.user,sid),before)
+        finally:
+            with self.connect() as c:
+                c.execute('ALTER TABLE policy_decisions DROP CONSTRAINT fail_receipt')
+        result=self.repo.finalize(self.user,sid,d,t,like_observable=True)
+        self.assertAlmostEqual(result['engagement_reward'],.2)
+        self.assertEqual(self.repo.snapshot(self.user,sid)[1],before[1])
+
+    def test_adaptive_delivery_retry_ingest_and_close(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from backend.recommendation import adaptive_feed as feed
+        from backend.recommendation.policy import FrozenPolicy, ROOT, FREEZE
+        from research.recommendation.exposure import ExposureConfig
+        from backend.interactions.models import InteractionEventRequest
+        from backend.interactions.repository import InteractionRepository
+        from fastapi import HTTPException
+        import json
+
+        freeze = json.loads(FREEZE.read_text())
+        self.resources.policy = FrozenPolicy(freeze, ROOT / freeze['checkpoints']['NoBehaviour']['1']['path'])
+        self.resources.exposure = ExposureConfig(**freeze['exposures']['hybrid'])
+        prefs = SimpleNamespace(get=lambda _: {'interests':[{'name':'Other'}]})
+        raw = InteractionRepository(self.connect)
+        with self.connect() as c:
+            c.execute('ALTER TABLE videos ADD COLUMN IF NOT EXISTS media_uri text, ADD COLUMN IF NOT EXISTS availability text, ADD COLUMN IF NOT EXISTS media_sha256 text')
+        with patch.object(feed,'get_connection',self.connect), patch.object(feed,'resources',return_value=self.resources):
+            def page(after=None):
+                return feed.next_page(self.user,self.sid,after,prefs,lambda vid,_:{'video_id':vid})
+            first = page()['videos'][0]
+            self.assertEqual(first,page()['videos'][0])
+            self.assertEqual(self.repo.snapshot(self.user,self.sid)[0]['count'],0)
+            def event(item, kind):
+                return InteractionEventRequest(event_id=uuid4(), session_id=self.sid, video_id=item['video_id'],
+                    event_type=kind,occurred_at=datetime.now(timezone.utc),metadata={'decision_id':item['decision_id']})
+            show=event(first,'impression')
+            feed.ingest(raw,self.user,[show])
+            with self.assertRaises(HTTPException):
+                page()
+            skip=event(first,'skip')
+            feed.ingest(raw,self.user,[skip])
+            feed.ingest(raw,self.user,[skip])
+            from uuid import UUID
+            second=page(UUID(first['decision_id']))['videos'][0]
+            self.assertNotEqual(first['video_id'],second['video_id'])
+            feed.ingest(raw,self.user,[event(second,'impression')])
+            feed.close(raw,self.user,self.sid)
+            self.assertEqual(self.repo.snapshot(self.user,self.sid)[0]['count'],2)
+
+    def test_observatory_directory_and_persisted_history(self):
+        from unittest.mock import patch
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from backend.recommendation import observatory
+
+        decision, terminal = self.prepare(self.sid)
+        self.repo.finalize(self.user,self.sid,decision,terminal,like_observable=True)
+        with self.connect() as conn:
+            conn.execute('ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS created_at timestamptz DEFAULT now()')
+            conn.execute('ALTER TABLE interactions ADD COLUMN IF NOT EXISTS received_at timestamptz DEFAULT now()')
+        app = FastAPI()
+        app.include_router(observatory.router())
+        client = TestClient(app,base_url='http://localhost',client=('127.0.0.1',12345))
+        with patch.dict('os.environ',{'ATARAXIA_OBSERVATORY':'1'}), patch.object(observatory,'get_connection',self.connect):
+            observatory.heartbeat(self.user,self.sid)
+            response = client.get('/observatory/profiles')
+            self.assertEqual(response.status_code,200)
+            self.assertNotIn(str(self.user),response.text)
+            current = next(p for p in response.json() if any(s['id']==str(self.sid) for s in p['sessions']))
+            self.assertTrue(current['online'])
+            history = client.get(f'/observatory/history/{self.sid}').json()
+            self.assertEqual([e['kind'] for e in history],['recommendation','display','feedback'])
+            self.assertEqual(len(history[0]['features'][0]),19)
+            with self.connect() as conn:
+                conn.execute('UPDATE sessions SET ended_at=now() WHERE session_id=%s',(self.sid,))
+            profiles = client.get('/observatory/profiles').json()
+            self.assertFalse(next(p for p in profiles if p['name']==current['name'])['online'])

@@ -1,3 +1,5 @@
+import logging
+import os
 from collections import OrderedDict
 from secrets import token_urlsafe
 from threading import Lock
@@ -87,10 +89,27 @@ def create_delivery_router(current_user, s3, bucket, snapshots=None, media_looku
     @router.get('/recommendations/feed')
     def feed(response: Response, cursor: str | None = Query(default=None, max_length=128),
              page_size: int = Query(default=5, ge=1, le=45),
+             session_id: UUID | None = None, after: UUID | None = None,
              user_id=Depends(identity), service=Depends(get_service)):
 
         response.headers['Cache-Control'] = 'no-store'
         try:
+            if session_id and not cursor and os.getenv('ATARAXIA_ADAPTIVE_FEED','').lower() in ('1','true'):
+                try:
+                    from ..recommendation.adaptive_feed import next_page
+                    return next_page(user_id, session_id, after, service, sign)
+                except HTTPException as exc:
+                    if exc.status_code != 404:
+                        raise
+                    logging.getLogger(__name__).warning("Adaptive media unavailable; using balanced feed")
+                except ValueError as exc:
+                    if 'Stale' in str(exc) or 'closed' in str(exc) or 'Unknown session' in str(exc):
+                        raise HTTPException(409, 'Refresh the session state.') from exc
+                    logging.getLogger(__name__).exception('Adaptive policy unavailable; using balanced feed')
+                except Exception as exc:
+                    from ..recommendation.observatory import record
+                    record(session_id, "fallback", reason=type(exc).__name__)
+                    logging.getLogger(__name__).exception('Adaptive policy unavailable; using balanced feed')
             if cursor:
                 result = snapshots.page(user_id, cursor, page_size)
             else:
@@ -125,4 +144,12 @@ def create_delivery_router(current_user, s3, bucket, snapshots=None, media_looku
         except Exception:
             raise HTTPException(503, 'Playback is temporarily unavailable.')
 
+    @router.post('/recommendations/heartbeat/{session_id}', status_code=204)
+    def pulse(session_id: UUID, user_id=Depends(identity)):
+        from ..recommendation.observatory import heartbeat
+        heartbeat(user_id, session_id)
+        return Response(status_code=204)
+
+    from ..recommendation.observatory import router as observatory_router
+    router.include_router(observatory_router(lambda vid: sign(vid, media_lookup(vid))))
     return router

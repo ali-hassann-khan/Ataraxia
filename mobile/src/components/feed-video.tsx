@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -28,6 +28,7 @@ type Props = {
     eventType: InteractionEventType,
     details?: InteractionEventDetails
   ) => void | Promise<void>;
+  onNext?: () => Promise<void>;
   isLiked: boolean;
   onToggleLike: (videoId: string, isLiked: boolean) => void | Promise<void>;
 };
@@ -39,10 +40,18 @@ export const FeedVideo = memo(function FeedVideo({
   client,
   height,
   onAuthError,
+  onNext,
   onInteractionEvent,
   isLiked,
   onToggleLike,
 }: Props) {
+  // A muted, paused media hint has no decision ID and emits no interaction events.
+  const preload = useVideoPlayer(null);
+  useEffect(() => {
+    if (enabled && item.preload_url) {
+      void preload.replaceAsync({uri: item.preload_url, useCaching: true}).catch(() => {});
+    }
+  }, [enabled, item.preload_url, preload]);
   const player = useVideoPlayer(null, instance => {
     instance.loop = true;
     instance.timeUpdateEventInterval = 1;
@@ -99,14 +108,14 @@ export const FeedVideo = memo(function FeedVideo({
   errorRef.current = error;
   loadingRef.current = loading;
 
-  function reportInteraction(
+  const reportInteraction = useCallback((
     eventType: InteractionEventType,
     details: InteractionEventDetails = {}
-  ) {
+  ) => {
     callbackRef.current?.(item.video_id, eventType, details);
-  }
+  }, [item.video_id]);
 
-  function getVideoDurationMs(): number | null {
+  const getVideoDurationMs = useCallback((): number | null => {
     const duration = player.duration;
 
     if (!Number.isFinite(duration) || duration <= 0) {
@@ -114,14 +123,14 @@ export const FeedVideo = memo(function FeedVideo({
     }
 
     return Math.round(duration * 1000);
-  }
+  }, [player]);
 
-  function resetPlaybackBaseline() {
+  const resetPlaybackBaseline = useCallback(() => {
     lastPlaybackPositionRef.current = null;
     lastPlaybackTimeRef.current = null;
-  }
+  }, []);
 
-  function flushWatchTime() {
+  const flushWatchTime = useCallback(() => {
     const watchDuration = Math.floor(accumulatedWatchMsRef.current);
 
     accumulatedWatchMsRef.current = 0;
@@ -136,10 +145,10 @@ export const FeedVideo = memo(function FeedVideo({
     }
 
     resetPlaybackBaseline();
-  }
+  }, [getVideoDurationMs, reportInteraction, resetPlaybackBaseline]);
 
   // Completion is accepted only from the actual playToEnd event.
-  function reportCompletion() {
+  const reportCompletion = useCallback(() => {
     if (
       completedCycleRef.current ||
       !activeRef.current ||
@@ -158,9 +167,9 @@ export const FeedVideo = memo(function FeedVideo({
     awaitingLoopRef.current = true;
 
     reportInteraction('completion');
-  }
+  }, [flushWatchTime, player, reportInteraction]);
 
-  function handlePlaybackTimeUpdate(currentTime: number) {
+  const handlePlaybackTimeUpdate = useCallback((currentTime: number) => {
     const canTrack =
       activeRef.current &&
       enabledRef.current &&
@@ -230,7 +239,7 @@ export const FeedVideo = memo(function FeedVideo({
 
     lastPlaybackPositionRef.current = currentTime;
     lastPlaybackTimeRef.current = now;
-  }
+  }, [player, reportInteraction, resetPlaybackBaseline]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => {
@@ -249,7 +258,7 @@ export const FeedVideo = memo(function FeedVideo({
     });
 
     return () => subscription.remove();
-  }, [player]);
+  }, [player, flushWatchTime]);
 
   useEffect(() => {
     if (
@@ -272,6 +281,7 @@ export const FeedVideo = memo(function FeedVideo({
     playing,
     playerReady,
     error,
+    flushWatchTime,
     player,
   ]);
 
@@ -324,7 +334,7 @@ export const FeedVideo = memo(function FeedVideo({
       timeSubscription.remove();
       completionSubscription.remove();
     };
-  }, [player]);
+  }, [player, flushWatchTime, handlePlaybackTimeUpdate, reportCompletion, resetPlaybackBaseline]);
 
   useEffect(() => {
     if (
@@ -344,7 +354,7 @@ export const FeedVideo = memo(function FeedVideo({
         },
       });
     }
-  }, [active, enabled, appVisible, loading, error, playerReady]);
+  }, [active, enabled, appVisible, loading, error, playerReady, reportInteraction, getVideoDurationMs]);
 
   useEffect(() => {
     if (
@@ -357,7 +367,7 @@ export const FeedVideo = memo(function FeedVideo({
     ) {
       flushWatchTime();
     }
-  }, [active, enabled, appVisible, playing, loading, error]);
+  }, [active, enabled, appVisible, playing, loading, error, flushWatchTime]);
 
   useEffect(() => {
     if (!enabled) {
@@ -400,7 +410,7 @@ export const FeedVideo = memo(function FeedVideo({
           .catch(() => {})
           .then(async () => {
             if (mountedRef.current && !cancelled) {
-              await player.replaceAsync({ uri: signed.url });
+              await player.replaceAsync({ uri: signed.url, useCaching: !!item.decision_id });
             }
           });
 
@@ -464,7 +474,7 @@ export const FeedVideo = memo(function FeedVideo({
         clearTimeout(refreshTimerRef.current);
       }
     };
-  }, [client, enabled, item.video_id, onAuthError, player, retry]);
+  }, [client, enabled, item.video_id, item.decision_id, onAuthError, player, retry, flushWatchTime]);
 
   useEffect(() => {
     if (!active || !loading || error) {
@@ -502,7 +512,7 @@ export const FeedVideo = memo(function FeedVideo({
         clearTimeout(refreshTimerRef.current);
       }
     };
-  }, []);
+  }, [flushWatchTime]);
 
   function showFeedback(message: string) {
     setFeedback(message);
@@ -622,6 +632,13 @@ export const FeedVideo = memo(function FeedVideo({
             <Text style={styles.action}>Retry playback</Text>
           </Pressable>
         </View>
+      )}
+
+      {active && onNext && !loading && (
+        <Pressable style={{position:'absolute',bottom:72,right:20,zIndex:10}} accessibilityRole="button"
+          onPress={() => { flushWatchTime(); player.pause(); setPlaying(false); void onNext(); }}>
+          <Text style={styles.action}>Next video</Text>
+        </Pressable>
       )}
 
       {active && feedback !== '' && (

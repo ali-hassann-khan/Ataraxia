@@ -113,11 +113,13 @@ def create_router(current_user):
     )
     def close_session(
         session_id: UUID,
+        adaptive: bool = False,
         user_id: UUID = Depends(get_authenticated_user_id),
         service: InteractionService = Depends(get_service),
     ):
         try:
             result = service.close_session(
+                **({"adaptive": True} if adaptive else {}),
                 user_id=user_id,
                 session_id=session_id,
             )

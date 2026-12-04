@@ -22,9 +22,11 @@ import {
 import styles from '@/styles/home.styles';
 
 
+const viewabilityConfig = { itemVisiblePercentThreshold: 80 };
+
 function FeedSkeleton()
 {
-  const shimmer = useRef(new Animated.Value(0)).current;
+  const [shimmer] = useState(() => new Animated.Value(0));
 
   useEffect(() =>
   {
@@ -108,6 +110,7 @@ export default function HomeScreen()
   const sessionIdRef = useRef<string | null>(null);
   const interactionQueueRef = useRef<PersistentInteractionQueue | null>(null);
   const flushingInteractionsRef = useRef<Promise<number> | null>(null);
+  const [surveyIntent, setSurveyIntent] = useState<'logout' | 'app'>('app');
   const exitIntentRef = useRef<'logout' | 'app' | null>(null);
   const exitFlowRef = useRef(false);
   const surveySubmittingRef = useRef(false);
@@ -305,6 +308,11 @@ export default function HomeScreen()
       }
     }
 
+    const candidate = videosRef.current.find(v => v.video_id === videoId);
+    if (candidate?.strategy) {
+      details = {...details, metadata: {...details.metadata, feed_strategy: candidate.strategy,
+        ...(candidate.decision_id ? {decision_id: candidate.decision_id} : {})}};
+    }
     const event = createInteractionEvent(sessionId, videoId, eventType, details);
 
     console.log(
@@ -622,7 +630,8 @@ export default function HomeScreen()
 
       const cleanup = (async (): Promise<void> =>
       {
-        if (queue && flushQueue)
+        if (queue && sessionId && videosRef.current.some(v => v.decision_id)) await queue.deferClose(sessionId);
+      if (queue && flushQueue)
         {
           try
           {
@@ -638,7 +647,7 @@ export default function HomeScreen()
           console.info('[Ataraxia Interaction] Exit flush deferred.');
         }
 
-        if (sessionId)
+        if (sessionId && !videosRef.current.some(v => v.decision_id) && (!queue || await queue.getSize() === 0))
         {
           try
           {
@@ -662,6 +671,7 @@ export default function HomeScreen()
       const queue = interactionQueueRef.current;
       const sessionId = sessionIdRef.current;
 
+      if (queue && sessionId && videosRef.current.some(v => v.decision_id)) await queue.deferClose(sessionId);
       if (queue && flushQueue)
       {
         try
@@ -678,7 +688,7 @@ export default function HomeScreen()
         console.info('[Ataraxia Interaction] Exit flush deferred.');
       }
 
-      if (sessionId)
+      if (sessionId && !videosRef.current.some(v => v.decision_id) && (!queue || await queue.getSize() === 0))
       {
         try
         {
@@ -737,6 +747,7 @@ export default function HomeScreen()
       setRecommendationRating(null);
       setRepetitivenessRating(null);
       setControlRating(null);
+      setSurveyIntent(intent);
       setSurveyVisible(true);
     }
     else
@@ -940,7 +951,15 @@ export default function HomeScreen()
             throw new Error('The previous interaction session could not be recovered.');
           }
 
-          await registerInteractionSession(sessionId);
+          if (videosRef.current.some(v => v.decision_id)) {
+            sessionIdRef.current = createInteractionId();
+            videosRef.current = [];
+            cursorRef.current = null;
+            initializedRef.current = false;
+            resetInteractionDetection();
+            setVideos([]); setActive(0); setRetry(v => v + 1);
+          }
+          await registerInteractionSession(sessionIdRef.current!);
 
           exitCleanupPromiseRef.current = null;
           exitIntentRef.current = null;
@@ -963,11 +982,22 @@ export default function HomeScreen()
     {
       subscription.remove();
     };
-  }, []);
+  }, [resetInteractionDetection]);
 
-  const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 80 });
 
-  const onViewableItemsChanged = useRef(
+
+  useEffect(() => {
+    if (!focused || !trackingReady) return;
+    const timer = setInterval(() => {
+      const session = sessionIdRef.current;
+      if (session && AppState.currentState === 'active') {
+        void authenticatedFetch('/recommendations/heartbeat/' + session, { method: 'POST' }).catch(() => {});
+      }
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [focused, trackingReady]);
+
+  const onViewableItemsChanged = useCallback(
     ({ viewableItems }: { viewableItems: ViewToken[] }) =>
     {
       const visibleItem = viewableItems.find(item => item.isViewable && item.index !== null);
@@ -976,8 +1006,7 @@ export default function HomeScreen()
       {
         setActive(visibleItem.index);
       }
-    }
-  );
+    }, []);
 
 
   useEffect(() =>
@@ -1069,7 +1098,9 @@ export default function HomeScreen()
 
       try
       {
-        const page = await client.page(null, controller.signal);
+        const session = sessionIdRef.current!;
+        await registerInteractionSession(session);
+        const page = await client.page(null, controller.signal, session);
 
         if (cancelled)
         {
@@ -1241,10 +1272,39 @@ export default function HomeScreen()
 
     refreshFeed();
   }, [trackingReady, refreshFeed]);
+const advanceAdaptive = useCallback(async () => {
+    const candidate = videosRef.current[0];
+    const session = sessionIdRef.current;
+    if (!candidate?.decision_id || !session || loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    try {
+      if (!impressedVideosRef.current.has(candidate.video_id)) throw new Error('Wait for playback before advancing.');
+      if (!completedVideosRef.current.has(candidate.video_id) && !skippedVideosRef.current.has(candidate.video_id)) {
+        const saved = await handleInteractionEvent(candidate.video_id, 'skip', {
+          watch_duration_ms: playbackStatsRef.current.get(candidate.video_id)?.watchDurationMs ?? 0
+        });
+        if (!saved) throw new Error('Could not save feedback. Retry.');
+        skippedVideosRef.current.add(candidate.video_id);
+      }
+      await flushInteractions();
+      if (await interactionQueueRef.current?.getSize()) await flushInteractions();
+      const page = await client.page(null, undefined, session, candidate.decision_id);
+      if (session !== sessionIdRef.current) return;
+      videosRef.current = page.videos;
+      cursorRef.current = page.next_cursor;
+      setVideos(page.videos); setActive(0); setTotal(page.total);
+      setError(page.videos.length ? '' : 'No more eligible videos.');
+      void loadFeedbackForVideos(page.videos.map(v => v.video_id));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Could not advance. Retry.');
+    } finally { loadingMoreRef.current = false; }
+  }, [client, flushInteractions, handleInteractionEvent, loadFeedbackForVideos]);
+
 const renderItem = useCallback(
     ({ item, index }: { item: Candidate; index: number }) => (
       <FeedVideo
         item={item}
+        onNext={item.decision_id ? advanceAdaptive : undefined}
         active={focused && !surveyVisible && !exitPending && index === active}
         enabled={focused && !surveyVisible && !exitPending && index >= active && index <= active + 1}
         client={client}
@@ -1261,6 +1321,7 @@ const renderItem = useCallback(
     ),
     [
       active,
+      advanceAdaptive,
       authError,
       client,
       focused,
@@ -1304,8 +1365,8 @@ const renderItem = useCallback(
             offset: height * index,
             index,
           })}
-          onViewableItemsChanged={onViewableItemsChanged.current}
-          viewabilityConfig={viewabilityConfig.current}
+          onViewableItemsChanged={onViewableItemsChanged}
+          viewabilityConfig={viewabilityConfig}
           onEndReached={() =>
           {
             void loadMoreVideos();
@@ -1339,7 +1400,7 @@ const renderItem = useCallback(
       {videos.length > 0 && (
         <View pointerEvents="none" style={styles.feedCounter}>
           <Text style={styles.feedCounterText}>
-            {active + 1} / {total || videos.length}
+            {videos[active]?.decision_id ? '' : (active + 1) + ' / ' + (total || videos.length)}
           </Text>
         </View>
       )}
@@ -1577,7 +1638,7 @@ const renderItem = useCallback(
               style={styles.surveySkipButton}
             >
               <Text style={styles.surveySkipText}>
-                Skip and {exitIntentRef.current === 'logout' ? 'log out' : 'exit app'}
+                Skip and {surveyIntent === 'logout' ? 'log out' : 'exit app'}
               </Text>
             </Pressable>
           </View>
