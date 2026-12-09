@@ -89,7 +89,7 @@ def create_delivery_router(current_user, s3, bucket, snapshots=None, media_looku
     @router.get('/recommendations/feed')
     def feed(response: Response, cursor: str | None = Query(default=None, max_length=128),
              page_size: int = Query(default=5, ge=1, le=45),
-             session_id: UUID | None = None, after: UUID | None = None,
+             session_id: UUID | None = None, after: UUID | None = None, speculative: bool = False,
              user_id=Depends(identity), service=Depends(get_service)):
 
         response.headers['Cache-Control'] = 'no-store'
@@ -97,7 +97,7 @@ def create_delivery_router(current_user, s3, bucket, snapshots=None, media_looku
             if session_id and not cursor and os.getenv('ATARAXIA_ADAPTIVE_FEED','').lower() in ('1','true'):
                 try:
                     from ..recommendation.adaptive_feed import next_page
-                    return next_page(user_id, session_id, after, service, sign)
+                    return next_page(user_id, session_id, after, service, sign, speculative=True) if speculative else next_page(user_id, session_id, after, service, sign)
                 except HTTPException as exc:
                     if exc.status_code != 404:
                         raise
@@ -128,6 +128,16 @@ def create_delivery_router(current_user, s3, bucket, snapshots=None, media_looku
             raise
         except Exception:
             raise HTTPException(503, 'Recommendations are temporarily unavailable.')
+
+    @router.get('/recommendations/media-hints')
+    def media_hints(response: Response, session_id: UUID, decision_id: UUID,
+                    capacity: int = Query(default=2, ge=1, le=5), user_id=Depends(identity)):
+        from ..recommendation.adaptive_feed import enabled
+        from ..recommendation.speculation import media_hints as predict
+        if not enabled():
+            raise HTTPException(404)
+        response.headers['Cache-Control'] = 'no-store'
+        return predict(user_id, session_id, decision_id, min(capacity, 2), sign)
 
     @router.get('/catalogue/videos/{video_id}/playback')
     def playback(video_id: str, response: Response, user_id=Depends(identity)):

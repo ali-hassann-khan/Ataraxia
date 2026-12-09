@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -8,12 +8,13 @@ import {
 } from 'react-native';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { SymbolView } from 'expo-symbols';
-import { Candidate, FeedClient } from '@/services/feed';
+import { Candidate, FeedClient, MediaHint } from '@/services/feed';
 import { AuthenticationError } from '@/services/auth';
 import {
   InteractionEventDetails,
   InteractionEventType,
 } from '@/services/interaction-tracking';
+import { adaptiveDiagnostic } from '@/services/adaptive-diagnostics';
 import styles from '@/styles/feed-video.styles';
 
 type Props = {
@@ -28,10 +29,24 @@ type Props = {
     eventType: InteractionEventType,
     details?: InteractionEventDetails
   ) => void | Promise<void>;
+  requestHints?: (decision: string, signal: AbortSignal) => Promise<MediaHint[]>;
+  onAdaptiveFirstFrame?: (decision: string) => void;
+  historical?: boolean;
+  registerPlaybackFlush?: (id: string, flush: () => void) => () => void;
   onNext?: () => Promise<void>;
   isLiked: boolean;
   onToggleLike: (videoId: string, isLiked: boolean) => void | Promise<void>;
 };
+
+function MediaPreload({url, expires}: {url: string; expires: number}) {
+  const player = useVideoPlayer(null);
+  useEffect(() => {
+    if (expires > Date.now() + 30000) {
+      void player.replaceAsync({uri: url, useCaching: true}).catch(() => {});
+    }
+  }, [player, url, expires]);
+  return null;
+}
 
 export const FeedVideo = memo(function FeedVideo({
   item,
@@ -41,17 +56,14 @@ export const FeedVideo = memo(function FeedVideo({
   height,
   onAuthError,
   onNext,
+  requestHints,
+  onAdaptiveFirstFrame,
+  historical = false,
+  registerPlaybackFlush,
   onInteractionEvent,
   isLiked,
   onToggleLike,
 }: Props) {
-  // A muted, paused media hint has no decision ID and emits no interaction events.
-  const preload = useVideoPlayer(null);
-  useEffect(() => {
-    if (enabled && item.preload_url) {
-      void preload.replaceAsync({uri: item.preload_url, useCaching: true}).catch(() => {});
-    }
-  }, [enabled, item.preload_url, preload]);
   const player = useVideoPlayer(null, instance => {
     instance.loop = true;
     instance.timeUpdateEventInterval = 1;
@@ -62,6 +74,19 @@ export const FeedVideo = memo(function FeedVideo({
   const [playerReady, setPlayerReady] = useState(
     player.status === 'readyToPlay'
   );
+  const [prefetched, setPrefetched] = useState<{decision:string; hints:MediaHint[]}>();
+  useEffect(() => {
+    const decision = item.decision_id;
+    if (!active || historical || !playerReady || loading || !requestHints || !decision) return;
+    const controller = new AbortController();
+    void requestHints(decision,controller.signal).then(hints => {
+      if (!controller.signal.aborted) setPrefetched({decision,hints});
+    });
+    return () => controller.abort();
+  }, [active, historical, item.decision_id, loading, playerReady, requestHints]);
+  const hints = requestHints
+    ? (prefetched?.decision === item.decision_id ? prefetched?.hints : undefined)
+    : item.media_hints;
   const [playing, setPlaying] = useState(true);
   const [feedback, setFeedback] = useState('');
   const [optionsVisible, setOptionsVisible] = useState(false);
@@ -101,19 +126,21 @@ export const FeedVideo = memo(function FeedVideo({
   const lastPlaybackTimeRef = useRef<number | null>(null);
   const accumulatedWatchMsRef = useRef(0);
 
-  activeRef.current = active;
-  enabledRef.current = enabled;
-  playingRef.current = playing;
-  callbackRef.current = onInteractionEvent;
-  errorRef.current = error;
-  loadingRef.current = loading;
+  useLayoutEffect(() => {
+    activeRef.current = active;
+    enabledRef.current = enabled;
+    playingRef.current = playing;
+    callbackRef.current = onInteractionEvent;
+    errorRef.current = error;
+    loadingRef.current = loading;
+  }, [active, enabled, playing, onInteractionEvent, error, loading]);
 
   const reportInteraction = useCallback((
     eventType: InteractionEventType,
     details: InteractionEventDetails = {}
   ) => {
-    callbackRef.current?.(item.video_id, eventType, details);
-  }, [item.video_id]);
+    if (!historical) callbackRef.current?.(item.video_id, eventType, details);
+  }, [item.video_id, historical]);
 
   const getVideoDurationMs = useCallback((): number | null => {
     const duration = player.duration;
@@ -146,6 +173,12 @@ export const FeedVideo = memo(function FeedVideo({
 
     resetPlaybackBaseline();
   }, [getVideoDurationMs, reportInteraction, resetPlaybackBaseline]);
+
+  useEffect(() => {
+    if (item.decision_id && registerPlaybackFlush && !historical) {
+      return registerPlaybackFlush(item.decision_id, flushWatchTime);
+    }
+  }, [item.decision_id, registerPlaybackFlush, historical, flushWatchTime]);
 
   // Completion is accepted only from the actual playToEnd event.
   const reportCompletion = useCallback(() => {
@@ -458,6 +491,7 @@ export const FeedVideo = memo(function FeedVideo({
         if (failure instanceof AuthenticationError) {
           onAuthError();
         } else {
+          if (item.decision_id) adaptiveDiagnostic({playback_failure: 1});
           setError(true);
           setLoading(false);
         }
@@ -604,6 +638,9 @@ export const FeedVideo = memo(function FeedVideo({
           style={styles.video}
           contentFit="cover"
           nativeControls={false}
+          onFirstFrameRender={onAdaptiveFirstFrame && item.decision_id ? () => {
+            if (active && !historical) onAdaptiveFirstFrame(item.decision_id!);
+          } : undefined}
         />
       ) : null}
 
@@ -633,6 +670,10 @@ export const FeedVideo = memo(function FeedVideo({
           </Pressable>
         </View>
       )}
+
+      {active && enabled && !historical && hints?.map(hint => (
+        <MediaPreload key={hint.video_id} url={hint.url} expires={hint.expires} />
+      ))}
 
       {active && onNext && !loading && (
         <Pressable style={{position:'absolute',bottom:72,right:20,zIndex:10}} accessibilityRole="button"
@@ -700,9 +741,10 @@ export const FeedVideo = memo(function FeedVideo({
             accessibilityLabel={
               isLiked ? 'Unlike this video' : 'Like this video'
             }
-            accessibilityState={{ selected: isLiked }}
+            disabled={historical}
+            accessibilityState={{ selected: isLiked, disabled: historical }}
             onPress={() => {
-              void onToggleLike(item.video_id, !isLiked);
+              if (!historical) void onToggleLike(item.video_id, !isLiked);
             }}
             style={styles.likeButton}
           >

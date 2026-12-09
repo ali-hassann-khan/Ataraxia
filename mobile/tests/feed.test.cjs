@@ -148,3 +148,119 @@ test('offline adaptive feedback retains decision identity and closes only after 
   await restored.finishClosures(async s=>closes.push(s));
   assert.deepEqual(closes,[id]);
 });
+
+test('adaptive coordinator handles 100 advances with an independent visible index', async () => {
+  const {AdaptiveWindow} = load('adaptive-window');
+  const window = new AdaptiveWindow();
+  const item = n => ({video_id:'v'+n,decision_id:'d'+n});
+  assert.ok(window.append(item(0),0));
+  let visible = 0, requests = 0;
+  for(let n=1;n<=100;n++){
+    visible=n; // native pager reaches the loading slot
+    await window.advance('session', async current=>{
+      requests++;
+      const historical = n > 1;
+      if(historical) visible=n-2; // backward swipe while the request is live
+      assert.ok(current());
+      assert.ok(window.append(item(n),n));
+      assert.equal(window.append(item(n),n),false);
+      assert.equal(window.isFrontier(item(n-1).decision_id,n+1),false);
+      assert.equal(window.isFrontier(item(n).decision_id,n+1),true);
+      assert.equal(visible,historical?n-2:n);
+    });
+  }
+  assert.equal(requests,100);
+  assert.equal(window.reserveTerminal('d100'),true);
+  assert.equal(window.reserveTerminal('d100'),false);
+  window.releaseTerminal('d100');
+  assert.equal(window.reserveTerminal('d100'),true);
+});
+
+test('coalesces a live request, cancels superseded responses and accepts a new retry ID',async()=>{
+  const {AdaptiveWindow}=load('adaptive-window');
+  const window=new AdaptiveWindow();
+  let finish;
+  const pending=window.advance('s',async(current,signal)=>{
+    await new Promise(resolve=>{finish=resolve;});
+    assert.equal(current(),false);
+    assert.equal(signal.aborted,true);
+  });
+  await window.advance('s',()=>assert.fail('duplicate advancement'));
+  window.reset();
+  await window.advance('s',()=>assert.fail('second in-flight request for session'));
+  finish(); await pending;
+  await assert.rejects(window.advance('s',async()=>{throw Error('lost response');}));
+  await window.advance('s',async current=>{
+    assert.ok(current());
+    assert.ok(window.append({video_id:'v',decision_id:'new-server-id'},0));
+  });
+});
+
+test('bounded hint capacity 0/1/2, ignores duplicates and expires stale signed URLs',async()=>{
+  for(const cap of [0,1,2]){
+    let now=0;
+    const requests=[];
+    const signed=id=>({video_id:id,playback_url:'https://example.invalid/'+id,expires_in:300});
+    const client=new FeedClient(async url=>{
+      requests.push(url);
+      if(url.includes('/playback')) return response(signed(url.split('/').at(-2)));
+      return response({videos:[{video_id:'a',decision_id:'d'}],strategy:'frozen_linucb_run1',total:1,next_cursor:null,
+        media_preload:signed('b'),media_preloads:[signed('b'),signed('a'),{...signed('short'),expires_in:10},signed('c')]});
+    },()=>now,cap);
+    const p=await client.page(null,undefined,'s');
+    assert.equal(p.videos[0].media_hints.length,cap);
+    await client.playback('b'); await client.playback('c');
+    assert.equal(requests.length,3-cap);
+    now=280000;
+    await client.playback('b');
+    assert.equal(requests.length,4-cap);
+  }
+});
+
+test('a warmed signed URL is reused only after the same session authoritatively selects it',async()=>{
+  const signed=(id,suffix)=>({video_id:id,playback_url:'https://example.invalid/'+id+'/'+suffix,expires_in:300});
+  const client=new FeedClient(async url=>{
+    const after=url.includes('&after=');
+    return response({videos:[{video_id:after?'b':'a',decision_id:after?'d2':'d1'}],
+      strategy:'frozen_linucb_run1',total:1,next_cursor:null,
+      initial_playback:signed(after?'b':'a','fresh'),media_preload:after?null:signed('b','warm')});
+  },()=>0);
+  await client.page(null,undefined,'s');
+  const page=await client.page(null,undefined,'s','d1');
+  assert.equal(page.videos[0].decision_id,'d2');
+  assert.equal((await client.playback('b')).url,'https://example.invalid/b/warm');
+});
+
+test('speculative hints reuse only the matching decision and successor versions', async () => {
+  for (const version of [2, 3]) {
+    const signed = (video_id, name) => ({ video_id, playback_url:'https://x.test/'+name, expires_in:300 });
+    const client = new FeedClient(async url => {
+      if (url.includes('media-hints')) return response({session_id:'s',decision_id:'d1',
+        successor_versions:[2,1],media_preloads:[signed('b','warm'),signed('b','dup'),signed('c','other')]});
+      const next=url.includes('after=');
+      return response({videos:[{video_id:next?'b':'a',decision_id:next?'d2':'d1'}],
+        strategy:'frozen_linucb_run1',total:1,next_cursor:null,state_versions:[version,1],
+        initial_playback:signed(next?'b':'a','fresh')});
+    },()=>0,2,undefined,true);
+    await client.page(null,undefined,'s');
+    const hints=await client.prefetch('s','d1',new AbortController().signal);
+    assert.equal(hints.map(h=>h.video_id).join(','),'b,c');
+    await client.page(null,undefined,'s','d1');
+    assert.equal((await client.playback('b')).url,'https://x.test/'+(version===2?'warm':'fresh'));
+  }
+});
+
+test('cancelled and failed speculation leave the authoritative feed usable', async () => {
+  let attempts=0;
+  const client=new FeedClient(async url=>{
+    if(url.includes('media-hints')) {attempts++; throw Error('offline');}
+    return response({videos:[{video_id:'a',decision_id:'d1'}],strategy:'frozen_linucb_run1',total:1,next_cursor:null});
+  },()=>0,2,undefined,true);
+  await client.page(null,undefined,'s');
+  const signal=new AbortController();
+  signal.abort();
+  assert.equal((await client.prefetch('s','d1',signal.signal)).length,0);
+  assert.equal((await client.prefetch('s','d1',new AbortController().signal)).length,0);
+  assert.equal(attempts,1);
+  assert.equal((await client.page(null,undefined,'s')).videos[0].decision_id,'d1');
+});

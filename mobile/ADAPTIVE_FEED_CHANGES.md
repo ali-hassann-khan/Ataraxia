@@ -65,3 +65,29 @@ offline decision metadata, delayed close, retries and finalization.
 These checks cover service contracts and isolated persistence. Physical-device
 playback smoothness, operating-system termination during cleanup, real signed
 media delivery and staging database permissions still need validation.
+
+## Opt-in native paging
+
+Set `EXPO_PUBLIC_ADAPTIVE_WINDOW=1` when starting Expo. Adaptive sessions
+then use one native pager with committed history followed by a full-height
+loading slot. Swiping onto that slot persists and flushes the frontier's
+feedback before requesting its successor. Swiping backward plays history
+without generating adaptive feedback. A pending successor is appended
+without resetting the visible index. On an advance error, retry on the
+loading slot. A stale response also offers a fresh session.
+
+`EXPO_PUBLIC_ADAPTIVE_MEDIA_BUFFER` is a fixed capacity from 0 to 5 and
+defaults to 2. The active video requests media hints separately from the authoritative
+feed. The first branch assumes an immediate pass. With capacity two or
+higher, the second branch assumes 80% watch plus Like. The server returns at
+most two distinct URLs. A warmed URL is reused only if the authoritative
+response matches its video, session, previous decision and expected state
+versions. The historical signed-URL cache holds four entries. Expo owns
+native media-byte cache eviction.
+
+Development logs separate feedback acknowledgement, recommendation GET
+and media readiness. Media timing on a successor reached after backward
+navigation includes time until the impression is recorded, so exclude
+those samples when comparing uninterrupted transitions. Browser and Node
+fixtures cannot measure native swipe reliability, media bytes or first
+frame timing.

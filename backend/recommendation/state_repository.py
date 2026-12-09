@@ -33,6 +33,40 @@ def fatigue(state, now):
                             elapsed_since_previous_session=now-datetime.fromisoformat(prior['end']) if prior else None)
 
 
+def feedback_transition(catalogue, snapshot, direction, feedback, now):
+    """Advance a displayed impression without altering the inputs or touching storage."""
+    state = {**snapshot, 'events': list(snapshot['events'])}
+    video, ratio = feedback.video_id, feedback.watch_ratio
+    item = catalogue.records[catalogue.id_to_row[video]]
+    stm = ShortTermMemory(catalogue,state['onboarding'])
+    state['recent'] = (state['recent'] + [asdict(feedback)])[-STMConfig().history_window:]
+    for row in state['recent']:
+        short = stm.update(row['video_id'],row['watch_ratio'],liked=bool(row['liked']))
+    state['stm'] = list(short.interest_vector)
+    config = SimulatorConfig()
+    cats = sorted(state['category'])
+    current = np.array([state['category'][k] for k in cats])
+    vector = np.array([float(k==item.category) for k in cats])
+    state['category'] = dict(zip(cats,update_exposure(current,vector,ratio,config.repetition_retention)))
+    affect = np.array([item.valence,item.arousal,*item.emotions,item.recovery_suitability])
+    state['affect'] = update_exposure(np.array(state['affect']),affect,ratio,config.exposure_retention).tolist()
+    marker = {'video_id':video,'occurred_at':now.isoformat()}
+    ms = round(feedback.watch_duration*1000)
+    if ms:
+        state['events'].append({**marker,'event_type':'watch','watch_duration_ms':ms})
+    if not feedback.completed:
+        classification = 'early' if ratio<.25 else 'mid' if ratio<=.75 else 'late'
+        state['events'].append({**marker,'event_type':'skip','metadata':{'skip_classification':classification}})
+    state['watch_ms'] += ms
+    state['count'] += 1
+    state['last'] = now.isoformat()
+    state['fatigue'] = fatigue(state,now)['fatigue_risk']
+    memory = LongTermMemory(catalogue, direction)
+    weight = memory.update(video, ratio, liked=bool(feedback.liked),
+                           immediate_pass=feedback.immediate_pass)
+    return state, list(memory.retrieval_state().interest_vector) if weight else direction
+
+
 class StateRepository:
     def __init__(self, resources, connection_factory=get_connection):
         self.resources = resources
@@ -183,10 +217,7 @@ class StateRepository:
             costs = SimpleNamespace(video_id=video,semantic_saturation=row['semantic_cost'],
                                     affective_saturation=row['affective_cost'])
             reward = asdict(calculate_reward(feedback,costs,RewardConfig(.2,.2,.2)))
-            self._advance(state, item, feedback, now)
-            ltm = LongTermMemory(self.catalogue, profile['ltm'])
-            weight = ltm.update(video,ratio,liked=bool(liked),immediate_pass=ratio==0)
-            direction = list(ltm.retrieval_state().interest_vector) if weight else profile['ltm']
+            state, direction = feedback_transition(self.catalogue, state, profile['ltm'], feedback, now)
             c.execute('UPDATE public.policy_users SET ltm=%s, version=version+1 WHERE user_id=%s',
                       (Jsonb(direction), user))
             c.execute('UPDATE public.policy_sessions SET state=%s,version=version+1 WHERE session_id=%s',
@@ -195,29 +226,3 @@ class StateRepository:
                 finalized_at=now(), feedback=%s,reward=%s WHERE decision_id=%s''',
                       (terminal_event,like_observable,Jsonb(asdict(feedback)),Jsonb(reward),decision))
             return reward
-
-    def _advance(self,state,item,feedback,now):
-        video, ratio = item.video_id, feedback.watch_ratio
-        stm = ShortTermMemory(self.catalogue,state['onboarding'])
-        state['recent'] = (state['recent'] + [asdict(feedback)])[-STMConfig().history_window:]
-        for row in state['recent']:
-            short = stm.update(row['video_id'],row['watch_ratio'],liked=bool(row['liked']))
-        state['stm'] = list(short.interest_vector)
-        config = SimulatorConfig()
-        cats = sorted(state['category'])
-        current = np.array([state['category'][k] for k in cats])
-        vector = np.array([float(k==item.category) for k in cats])
-        state['category'] = dict(zip(cats,update_exposure(current,vector,ratio,config.repetition_retention)))
-        affect = np.array([item.valence,item.arousal,*item.emotions,item.recovery_suitability])
-        state['affect'] = update_exposure(np.array(state['affect']),affect,ratio,config.exposure_retention).tolist()
-        marker = {'video_id':video,'occurred_at':now.isoformat()}
-        ms = round(feedback.watch_duration*1000)
-        if ms:
-            state['events'].append({**marker,'event_type':'watch','watch_duration_ms':ms})
-        if not feedback.completed:
-            classification = 'early' if ratio<.25 else 'mid' if ratio<=.75 else 'late'
-            state['events'].append({**marker,'event_type':'skip','metadata':{'skip_classification':classification}})
-        state['watch_ms'] += ms
-        state['count'] += 1
-        state['last'] = now.isoformat()
-        state['fatigue'] = fatigue(state,now)['fatigue_risk']

@@ -32,7 +32,7 @@ def resources():
                             checkpoint=os.getenv('ATARAXIA_POLICY_CHECKPOINT') or None)
 
 
-def policy_state(bundle, snapshot, ltm, excluded):
+def policy_state(bundle, snapshot, ltm, excluded, *, now=None):
     stm = snapshot['stm']
     pools = tuple(p.candidates for p in bundle.retriever.retrieve_pools(stm, ltm, excluded).pools)
     scores = {v.video_id: v.relevance for i in (0, 2, 3) for v in pools[i]}
@@ -46,7 +46,7 @@ def policy_state(bundle, snapshot, ltm, excluded):
     obs.feedback = list(recent)
     obs.watch_ms = snapshot['watch_ms']
     obs.events = [{**e, 'occurred_at': datetime.fromisoformat(e['occurred_at'])} for e in snapshot['events']]
-    obs.now = datetime.now().astimezone()
+    obs.now = now if now is not None else datetime.now().astimezone()
     if snapshot['prior']:
         from research.recommendation.observable_state import SessionCarryover
         obs.previous = SessionCarryover(snapshot['prior']['risk'], datetime.fromisoformat(snapshot['prior']['end']))
@@ -56,7 +56,7 @@ def policy_state(bundle, snapshot, ltm, excluded):
                        tuple(snapshot['affect']),pools,tuple(scores.items()),observable)
 
 
-def next_page(user, session, after, preferences, playback):
+def next_page(user, session, after, preferences, playback, *, speculative=False):
     started = perf_counter()
     bundle = resources()
     categories = [r['name'] for r in preferences.get(user)['interests']]
@@ -105,7 +105,7 @@ def next_page(user, session, after, preferences, playback):
                                costs.semantic_saturation,costs.affective_saturation)
             item = bundle.catalogue.records[bundle.catalogue.id_to_row[video]]
             hint = None
-            if not existing:
+            if not existing and not speculative:
                 alternate = next((v.video_id for group in state.pools for v in group if v.video_id != video), None)
                 if alternate:
                     media = conn.execute('SELECT media_uri,availability,media_sha256 FROM public.videos WHERE video_id=%s',
@@ -129,7 +129,7 @@ def next_page(user, session, after, preferences, playback):
                     api_ms=(perf_counter()-started)*1000)))
             elif existing:
                 telemetry.append(('decision_retry',dict(decision=str(decision),video=video)))
-            return dict(media_preload=hint,videos=[dict(video_id=video,title=item.title,category_name=item.category,
+            return dict(state_versions=versions,media_preload=hint,videos=[dict(video_id=video,title=item.title,category_name=item.category,
                                      decision_id=str(decision),strategy=STRATEGY)],total=1,
                         initial_playback={**signed,'decision_id':str(decision)},next_cursor=None,strategy=STRATEGY)
 

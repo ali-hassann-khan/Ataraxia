@@ -1,3 +1,5 @@
+import { adaptiveDiagnostic } from '@/services/adaptive-diagnostics';
+import { AdaptiveWindow, loadingPage } from '@/services/adaptive-window';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Animated, AppState, BackHandler, FlatList, Modal, Pressable, Text, View, ViewToken } from 'react-native';
@@ -72,8 +74,31 @@ function FeedSkeleton()
 
 export default function HomeScreen()
 {
-  const client = useMemo(() => new FeedClient(authenticatedFetch), []);
+  const client = useMemo(() => new FeedClient(authenticatedFetch, Date.now, Number(process.env.EXPO_PUBLIC_ADAPTIVE_MEDIA_BUFFER ?? 2), adaptiveDiagnostic, process.env.EXPO_PUBLIC_ADAPTIVE_WINDOW === '1'), []);
 
+  const slidingEnabled = process.env.EXPO_PUBLIC_ADAPTIVE_WINDOW === '1';
+  const [windowController] = useState(() => new AdaptiveWindow());
+  const [advancing, setAdvancing] = useState(false);
+  const [advanceConflict, setAdvanceConflict] = useState(false);
+  useEffect(() => () => windowController.reset(), [windowController]);
+  const [exhausted, setExhausted] = useState(false);
+  const deferredFallback = useRef<Awaited<ReturnType<FeedClient['page']>> | null>(null);
+  const [fallbackReady, setFallbackReady] = useState(false);
+  const transitionStart = useRef<{decision: string; started: number; received: number} | null>(null);
+  const swipeStarted = useRef<number | null>(null);
+  const firstFrame = useRef<{decision: string; started: number; swipe: boolean} | null>(null);
+  const recordFirstFrame = useCallback((decision: string) => {
+    const sample = firstFrame.current;
+    if (sample?.decision !== decision) return;
+    firstFrame.current = null;
+    adaptiveDiagnostic({[sample.swipe ? 'swipe_first_frame_ms' : 'initial_first_frame_ms']:
+      Date.now() - sample.started});
+  }, []);
+  const playbackFlush = useRef(new Map<string, () => void>());
+  const registerPlaybackFlush = useCallback((id: string, flush: () => void) => {
+    playbackFlush.current.set(id, flush);
+    return () => { if (playbackFlush.current.get(id) === flush) playbackFlush.current.delete(id); };
+  }, []);
   const [videos, setVideos] = useState<Candidate[]>([]);
   const [total, setTotal] = useState(0);
   const [active, setActive] = useState(0);
@@ -183,14 +208,50 @@ export default function HomeScreen()
   }, [authError]);
 
 
+  const enterFallback = useCallback(() => {
+    const page = deferredFallback.current;
+    if (!page) return;
+    deferredFallback.current = null;
+    setFallbackReady(false);
+    videosRef.current = page.videos;
+    cursorRef.current = page.next_cursor;
+    setVideos(page.videos);
+    setActive(0);
+    setTotal(page.total);
+    setError('');
+  }, []);
+
+  const retireAdaptiveSession = useCallback(() => {
+    const session = sessionIdRef.current;
+    const queue = interactionQueueRef.current;
+    if (!slidingEnabled || !session || !videosRef.current.at(-1)?.decision_id) return;
+    sessionIdRef.current = createInteractionId();
+    void queue?.deferClose(session).then(() => flushInteractions()).catch(() => {});
+  }, [slidingEnabled, flushInteractions]);
+
+  const requestHints = useCallback((decision: string, signal: AbortSignal) => {
+    const session = sessionIdRef.current;
+    if (!session || !windowController.isFrontier(decision,videosRef.current.length)) return Promise.resolve([]);
+    return client.prefetch(session,decision,signal);
+  }, [client,windowController]);
+
   const resetInteractionDetection = useCallback(() =>
   {
+    windowController.reset();
+    setAdvancing(false);
+    setAdvanceConflict(false);
+    setExhausted(false);
+    deferredFallback.current = null;
+    setFallbackReady(false);
+    transitionStart.current = null;
+    firstFrame.current = null;
+    swipeStarted.current = null;
     impressedVideosRef.current.clear();
     completedVideosRef.current.clear();
     skippedVideosRef.current.clear();
     previousActiveVideoIdRef.current = null;
     playbackStatsRef.current.clear();
-  }, []);
+  }, [windowController]);
 
 
   // Initialize the authenticated user's persistent interaction queue.
@@ -262,7 +323,8 @@ export default function HomeScreen()
   const handleInteractionEvent = useCallback(async(
     videoId: string,
     eventType: InteractionEventType,
-    details: InteractionEventDetails = {}
+    details: InteractionEventDetails = {},
+    decisionId?: string
   ): Promise<boolean> =>
   {
     const sessionId = sessionIdRef.current;
@@ -278,6 +340,16 @@ export default function HomeScreen()
 
       return false;
     }
+
+    if (slidingEnabled && videosRef.current.at(-1)?.decision_id && !decisionId
+        && videosRef.current.at(-1)?.video_id !== videoId) return false;
+    if (decisionId && !windowController.isFrontier(decisionId, videosRef.current.length)) return false;
+    if (decisionId && (completedVideosRef.current.has(videoId) || skippedVideosRef.current.has(videoId))
+        && eventType !== 'like' && eventType !== 'unlike') return false;
+    if (decisionId && eventType === 'impression' && impressedVideosRef.current.has(videoId)) return true;
+
+    const terminal = decisionId && (eventType === 'skip' || eventType === 'completion') ? decisionId : undefined;
+    if (terminal && !windowController.reserveTerminal(terminal)) return false;
 
     const isFeedbackEvent =
       eventType === 'like' || eventType === 'unlike';
@@ -308,11 +380,15 @@ export default function HomeScreen()
       }
     }
 
-    const candidate = videosRef.current.find(v => v.video_id === videoId);
+    const frontier = videosRef.current.at(-1);
+    const candidate = decisionId || (slidingEnabled && frontier?.decision_id)
+      ? (frontier?.video_id === videoId ? frontier : undefined)
+      : videosRef.current.find(v => v.video_id === videoId);
     if (candidate?.strategy) {
       details = {...details, metadata: {...details.metadata, feed_strategy: candidate.strategy,
         ...(candidate.decision_id ? {decision_id: candidate.decision_id} : {})}};
     }
+    const readyAt = Date.now();
     const event = createInteractionEvent(sessionId, videoId, eventType, details);
 
     console.log(
@@ -353,7 +429,16 @@ export default function HomeScreen()
         failure
       );
 
+      if (terminal) windowController.releaseTerminal(terminal);
+      if (eventType === 'impression') impressedVideosRef.current.delete(videoId);
+      if (eventType === 'completion') completedVideosRef.current.delete(videoId);
       return false;
+    }
+
+    if (eventType === 'impression' && decisionId && transitionStart.current?.decision === decisionId) {
+      const timing = transitionStart.current;
+      transitionStart.current = null;
+      adaptiveDiagnostic({media_ready_ms: readyAt - timing.received});
     }
 
     // Upload is separate. Feedback must never wait for the network.
@@ -393,7 +478,7 @@ export default function HomeScreen()
     }
 
     return true;
-  }, [flushInteractions]);
+  }, [flushInteractions, slidingEnabled, windowController]);
 
 
   const loadFeedbackForVideos = useCallback(async (
@@ -860,6 +945,7 @@ export default function HomeScreen()
       if (revisionRef.current !== currentRevision)
       {
         revisionRef.current = currentRevision;
+        retireAdaptiveSession();
 
         videosRef.current = [];
         cursorRef.current = null;
@@ -887,7 +973,7 @@ export default function HomeScreen()
         // Do not count leaving the feed screen as a skip.
         previousActiveVideoIdRef.current = null;
       };
-    }, [resetInteractionDetection])
+    }, [resetInteractionDetection, retireAdaptiveSession])
   );
 
 
@@ -1011,7 +1097,7 @@ export default function HomeScreen()
 
   useEffect(() =>
   {
-    if (!focused || !trackingReady || videos.length === 0)
+    if ((slidingEnabled && videos.at(-1)?.decision_id) || !focused || !trackingReady || videos.length === 0)
     {
       previousActiveVideoIdRef.current = null;
       return;
@@ -1077,7 +1163,7 @@ export default function HomeScreen()
     }
 
     previousActiveVideoIdRef.current = currentVideoId;
-  }, [active, focused, trackingReady, videos, handleInteractionEvent]);
+  }, [active, focused, trackingReady, videos, handleInteractionEvent, slidingEnabled]);
 
 
   // Load the initial feed only after persistent tracking is ready.
@@ -1099,6 +1185,7 @@ export default function HomeScreen()
       try
       {
         const session = sessionIdRef.current!;
+        const start = Date.now();
         await registerInteractionSession(session);
         const page = await client.page(null, controller.signal, session);
 
@@ -1114,6 +1201,11 @@ export default function HomeScreen()
 
         const initialVideos = mergeCandidates([], page.videos);
 
+        if (slidingEnabled && initialVideos[0]?.decision_id) {
+          windowController.append(initialVideos[0], 0);
+          firstFrame.current = {decision: initialVideos[0].decision_id, started: start, swipe: false};
+          adaptiveDiagnostic({initial_feed_ms: Date.now() - start});
+        }
         videosRef.current = initialVideos;
         cursorRef.current = page.next_cursor;
         initializedRef.current = true;
@@ -1162,7 +1254,7 @@ export default function HomeScreen()
       cancelled = true;
       controller.abort();
     };
-  }, [client, focused, trackingReady, retry, authError, loadFeedbackForVideos]);
+  }, [client, focused, trackingReady, retry, authError, loadFeedbackForVideos, slidingEnabled, windowController]);
 
 
   const loadMoreVideos = useCallback(async () =>
@@ -1242,6 +1334,7 @@ export default function HomeScreen()
 
   const refreshFeed = useCallback(() =>
   {
+    retireAdaptiveSession();
     videosRef.current = [];
     cursorRef.current = null;
     initializedRef.current = false;
@@ -1257,7 +1350,7 @@ export default function HomeScreen()
     setError('');
     setLoading(true);
     setRetry(value => value + 1);
-  }, [resetInteractionDetection]);
+  }, [resetInteractionDetection, retireAdaptiveSession]);
 
 
   const retryLoading = useCallback(() =>
@@ -1272,7 +1365,7 @@ export default function HomeScreen()
 
     refreshFeed();
   }, [trackingReady, refreshFeed]);
-const advanceAdaptive = useCallback(async () => {
+const advanceButton = useCallback(async () => {
     const candidate = videosRef.current[0];
     const session = sessionIdRef.current;
     if (!candidate?.decision_id || !session || loadingMoreRef.current) return;
@@ -1300,11 +1393,94 @@ const advanceAdaptive = useCallback(async () => {
     } finally { loadingMoreRef.current = false; }
   }, [client, flushInteractions, handleInteractionEvent, loadFeedbackForVideos]);
 
+const advanceAdaptive = useCallback(async () => {
+    const head = videosRef.current.at(-1);
+    const decision = head?.decision_id;
+    const session = sessionIdRef.current;
+    if (!head || !decision || !session || deferredFallback.current) return;
+    await windowController.advance(session, async (generationIsCurrent, signal) => {
+      const current = () => generationIsCurrent() && sessionIdRef.current === session;
+      setAdvancing(true);
+      setAdvanceConflict(false);
+      setError('');
+      const start = Date.now();
+      const swipe = swipeStarted.current;
+      swipeStarted.current = null;
+      try {
+        if (!impressedVideosRef.current.has(head.video_id)) throw new Error('Return to this video and wait for playback.');
+        playbackFlush.current.get(decision)?.();
+        if (!completedVideosRef.current.has(head.video_id) && !skippedVideosRef.current.has(head.video_id)) {
+          const saved = await handleInteractionEvent(head.video_id, 'skip', {
+            watch_duration_ms: playbackStatsRef.current.get(head.video_id)?.watchDurationMs ?? 0
+          }, decision);
+          if (!saved) throw new Error('Could not save feedback. Retry.');
+          skippedVideosRef.current.add(head.video_id);
+        }
+        if (!current()) return;
+        await flushInteractions();
+        if (await interactionQueueRef.current?.getSize()) await flushInteractions();
+        if (await interactionQueueRef.current?.getSize()) throw new Error('Feedback upload pending. Retry.');
+        if (!current()) return;
+        const acknowledged = Date.now();
+        const page = await client.page(null, signal, session, decision);
+        if (!current()) return;
+        const next = page.videos[0];
+        if (!next) {
+          setExhausted(true);
+        } else if (!next.decision_id) {
+          // Let the user choose the fallback on the trailing page, even after a backward swipe.
+          deferredFallback.current = page;
+          setFallbackReady(true);
+        } else if (windowController.append(next, videosRef.current.length)) {
+          transitionStart.current = {decision: next.decision_id, started: start, received: Date.now()};
+          firstFrame.current = swipe === null ? null : {decision: next.decision_id, started: swipe, swipe: true};
+          const history = [...videosRef.current, next];
+          videosRef.current = history;
+          setVideos(history);
+        }
+        adaptiveDiagnostic({feedback_ack_ms: acknowledged - start, recommendation_ms: Date.now() - acknowledged});
+        void loadFeedbackForVideos(page.videos.map(v => v.video_id));
+      } catch (failure) {
+        if (current()) {
+          adaptiveDiagnostic({failed_transition: 1, http_status: failure instanceof FeedError ? failure.status : 0});
+          setAdvanceConflict(failure instanceof FeedError && failure.status === 409);
+          setError(failure instanceof Error ? failure.message : 'Could not advance. Retry.');
+        }
+      } finally {
+        if (current()) setAdvancing(false);
+      }
+    });
+  }, [client, flushInteractions, handleInteractionEvent, loadFeedbackForVideos, windowController]);
+
+  const adaptive = slidingEnabled && Boolean(videos.at(-1)?.decision_id);
+  const pages = useMemo(() => adaptive ? [...videos, loadingPage] : videos, [adaptive, videos]);
+  const atLoadingPage = adaptive && active === videos.length;
+  useEffect(() => {
+    if (focused && !surveyVisible && !exitPending && atLoadingPage && !exhausted) {
+      void advanceAdaptive();
+    }
+  }, [atLoadingPage, focused, surveyVisible, exitPending, exhausted, advanceAdaptive]);
+
 const renderItem = useCallback(
-    ({ item, index }: { item: Candidate; index: number }) => (
+    ({ item, index }: { item: Candidate; index: number }) => item === loadingPage ? (
+      <View style={[styles.emptyContainer, {height, flex: 0}]}>
+        {advancing ? <ActivityIndicator color="#5DE5E0"/> : (
+          <Pressable disabled={exhausted} onPress={() => fallbackReady ? enterFallback() : void advanceAdaptive()}>
+            <Text style={styles.emptyText}>{fallbackReady ? 'Continue with balanced feed' : exhausted ? 'No more eligible videos.' : error || 'Load next video'}</Text>
+          </Pressable>
+        )}
+        {advanceConflict && !advancing && (
+          <Pressable onPress={refreshFeed}><Text style={styles.retryText}>Start a new feed session</Text></Pressable>
+        )}
+      </View>
+    ) : (
       <FeedVideo
         item={item}
-        onNext={item.decision_id ? advanceAdaptive : undefined}
+        onNext={item.decision_id && !adaptive ? advanceButton : undefined}
+        historical={adaptive && index < videos.length - 1}
+        registerPlaybackFlush={adaptive ? registerPlaybackFlush : undefined}
+        onAdaptiveFirstFrame={adaptive ? recordFirstFrame : undefined}
+        requestHints={adaptive ? requestHints : undefined}
         active={focused && !surveyVisible && !exitPending && index === active}
         enabled={focused && !surveyVisible && !exitPending && index >= active && index <= active + 1}
         client={client}
@@ -1312,7 +1488,7 @@ const renderItem = useCallback(
         onAuthError={authError}
         onInteractionEvent={(videoId, eventType, details) =>
         {
-          void handleInteractionEvent(videoId, eventType, details);
+          void handleInteractionEvent(videoId, eventType, details, adaptive ? item.decision_id : undefined);
         }}
         isLiked={likedByVideo[item.video_id] ?? false}
 
@@ -1322,6 +1498,19 @@ const renderItem = useCallback(
     [
       active,
       advanceAdaptive,
+      advanceButton,
+      advanceConflict,
+      refreshFeed,
+      adaptive,
+      advancing,
+      error,
+      exhausted,
+      registerPlaybackFlush,
+      recordFirstFrame,
+      requestHints,
+      enterFallback,
+      fallbackReady,
+      videos.length,
       authError,
       client,
       focused,
@@ -1348,8 +1537,9 @@ const renderItem = useCallback(
         <FeedSkeleton />
       ) : videos.length > 0 && height > 0 ? (
         <FlatList
-          data={videos}
-          keyExtractor={item => item.video_id}
+          key={adaptive ? "adaptive" : "standard"}
+          data={pages}
+          keyExtractor={item => item.decision_id ?? item.video_id}
           renderItem={renderItem}
           pagingEnabled
           snapToInterval={height}
@@ -1365,6 +1555,10 @@ const renderItem = useCallback(
             offset: height * index,
             index,
           })}
+          onScrollBeginDrag={adaptive ? () => {
+            swipeStarted.current = Date.now();
+            if (firstFrame.current?.swipe) firstFrame.current = null;
+          } : undefined}
           onViewableItemsChanged={onViewableItemsChanged}
           viewabilityConfig={viewabilityConfig}
           onEndReached={() =>
@@ -1410,7 +1604,7 @@ const renderItem = useCallback(
         <ActivityIndicator color="#5DE5E0" style={styles.loadingMoreIndicator} />
       )}
 
-      {!!error && videos.length > 0 && (
+      {!!error && videos.length > 0 && !adaptive && (
         <View style={styles.errorBanner}>
           <Text style={styles.errorText}>
             {error}

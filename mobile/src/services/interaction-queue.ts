@@ -244,7 +244,10 @@ export class PersistentInteractionQueue {
 
       const updatedEvents = [...this.events, event];
 
-      if (updatedEvents.length > MAX_PENDING_EVENTS && !updatedEvents.some(e => e.metadata?.decision_id)) {
+      if (updatedEvents.length > MAX_PENDING_EVENTS && updatedEvents.some(e => e.metadata?.decision_id)) {
+        throw new Error('Interaction queue is full. Reconnect and upload pending feedback before retrying.');
+      }
+      if (updatedEvents.length > MAX_PENDING_EVENTS) {
         updatedEvents.shift();
         console.warn(
           '[Ataraxia Interaction] Queue limit reached; oldest event discarded.'

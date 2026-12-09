@@ -162,9 +162,55 @@ class PersistenceTests(TestCase):
         with patch.object(feed,'get_connection',self.connect), patch.object(feed,'resources',return_value=self.resources):
             def page(after=None):
                 return feed.next_page(self.user,self.sid,after,prefs,lambda vid,_:{'video_id':vid})
-            first = page()['videos'][0]
-            self.assertEqual(first,page()['videos'][0])
-            self.assertEqual(self.repo.snapshot(self.user,self.sid)[0]['count'],0)
+            with ThreadPoolExecutor(2) as pool:
+                first, retry = [result['videos'][0] for result in pool.map(lambda _: page(), range(2))]
+            self.assertEqual(first,retry)
+            state, ltm, versions = self.repo.snapshot(self.user,self.sid)
+            self.assertEqual((state['served'],state['count'],versions),([] ,0,(0,0)))
+            with self.connect() as c:
+                self.assertEqual(c.execute('SELECT count(*) FROM policy_decisions WHERE session_id=%s',
+                                           (self.sid,)).fetchone()[0],1)
+                # Simulate a concurrent session changing the shared policy version
+                # before the client receives its authoritative response.
+                c.execute('UPDATE policy_users SET version=version+1 WHERE user_id=%s',(self.user,))
+            new = page()['videos'][0]
+            self.assertNotEqual(new['decision_id'],first['decision_id'])
+            self.assertEqual(new['video_id'],first['video_id'])
+            self.assertEqual(self.repo.snapshot(self.user,self.sid)[1],ltm)
+            first = new
+            from backend.recommendation import speculation
+            from uuid import UUID
+            before = self.repo.snapshot(self.user,self.sid)
+            with patch.object(speculation,'get_connection',self.connect), patch.object(
+                speculation,'resources',return_value=self.resources
+            ):
+                with self.assertRaises(HTTPException) as stale:
+                    speculation.media_hints(self.user,self.sid,UUID(retry['decision_id']),2,lambda vid,_:{'video_id':vid})
+                self.assertEqual(stale.exception.status_code,409)
+                hints = speculation.media_hints(self.user,self.sid,UUID(new['decision_id']),2,lambda vid,_:{'video_id':vid})
+                self.assertEqual(hints['successor_versions'],[2,2])
+                self.assertEqual(len(hints['media_preloads']),1)  # Only one eligible successor in fixture.
+                # Exercise the two feedback branches independently of the tiny catalogue.
+                with patch.object(speculation,'policy_state', side_effect=lambda _bundle, advanced, *_args, **_kwargs:
+                                  advanced['recent'][-1]['liked']):
+                    synthetic_policy = SimpleNamespace(recommend=lambda liked:
+                        SimpleNamespace(video_id='high' if liked else 'low'))
+                    branches = SimpleNamespace(catalogue=self.resources.catalogue,policy=synthetic_policy)
+                    self.assertEqual(speculation.predictions(
+                        branches,state,ltm,new['video_id'],datetime.now(timezone.utc),2), ['low','high'])
+                self.assertEqual(before,self.repo.snapshot(self.user,self.sid))
+                self.assertTrue(speculation._slot.acquire(blocking=False))
+                try:
+                    with self.assertRaises(HTTPException) as busy:
+                        speculation.media_hints(self.user,self.sid,UUID(new['decision_id']),2,lambda vid,_:{})
+                    self.assertEqual(busy.exception.status_code,429)
+                finally:
+                    speculation._slot.release()
+            with self.connect() as c:
+                self.assertEqual(c.execute('SELECT count(*) FROM policy_decisions WHERE session_id=%s',
+                                           (self.sid,)).fetchone()[0],2)
+                self.assertEqual(c.execute('SELECT count(*) FROM interactions WHERE session_id=%s',
+                                           (self.sid,)).fetchone()[0],0)
             def event(item, kind):
                 return InteractionEventRequest(event_id=uuid4(), session_id=self.sid, video_id=item['video_id'],
                     event_type=kind,occurred_at=datetime.now(timezone.utc),metadata={'decision_id':item['decision_id']})
