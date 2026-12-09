@@ -253,6 +253,51 @@ class PersistenceTests(TestCase):
             feed.ingest(raw,self.user,[show])
             with self.assertRaises(HTTPException):
                 page()
+            from backend.recommendation import observatory
+            with self.connect() as conn:
+                conn.execute('ALTER TABLE interactions ADD COLUMN IF NOT EXISTS received_at timestamptz DEFAULT now()')
+                conn.execute("""CREATE TABLE IF NOT EXISTS user_video_feedback (
+                    user_id uuid, video_id text, is_liked boolean, updated_at timestamptz DEFAULT now(),
+                    PRIMARY KEY(user_id,video_id))""")
+            _, committed_ltm, committed_versions = self.repo.snapshot(self.user,self.sid)
+            watch = event(first,'watch').model_copy(update={'watch_duration_ms':1000})
+            next_watch = event(first,'watch').model_copy(update={'watch_duration_ms':750})
+            like = event(first,'like')
+            unlike = event(first,'unlike')
+            with patch.dict('os.environ',{'ATARAXIA_OBSERVATORY':'1'}), patch.object(observatory,'get_connection',self.connect):
+                for status in ('play','pause','resume'):
+                    observatory.playback_status(self.user,self.sid,UUID(first['decision_id']),status)
+                observatory.playback_status(uuid4(),self.sid,UUID(first['decision_id']),'pause')
+            playback = [e['kind'] for e in observatory.events if e['session']==str(self.sid)
+                        and e['kind'] in ('play','pause','resume')]
+            self.assertEqual(playback,['play','pause','resume'])
+            with patch.dict('os.environ',{'ATARAXIA_OBSERVATORY':'1'}):
+                feed.ingest(raw,self.user,[watch])
+                feed.ingest(raw,self.user,[next_watch])
+                feed.ingest(raw,self.user,[like])
+                feed.ingest(raw,self.user,[unlike])
+                feed.ingest(raw,self.user,[unlike])
+            frames = [e for e in observatory.events if e['session']==str(self.sid)
+                      and e['kind']=='provisional']
+            self.assertEqual([e['interactions'] for e in frames],[['watch'],['watch'],['like'],['unlike']])
+            self.assertEqual([e['feedback']['liked'] for e in frames],[False,False,True,False])
+            self.assertEqual([e['feedback']['watch_duration'] for e in frames],[1.,1.75,1.75,1.75])
+            import asyncio
+            import json
+            from starlette.requests import Request
+
+            async def read_stream():
+                endpoint = next(route.endpoint for route in observatory.router().routes
+                                if route.path == '/observatory/events')
+                request = Request(dict(type='http',scheme='http',path='/observatory/events',
+                    headers=[(b'host',b'localhost')],client=('127.0.0.1',1234)))
+                response = endpoint(request,after=frames[-2]['id'])
+                async for chunk in response.body_iterator:
+                    return json.loads(chunk.removeprefix('data: '))
+            with patch.dict('os.environ',{'ATARAXIA_OBSERVATORY':'1'}):
+                self.assertEqual(asyncio.run(read_stream()),frames[-1])
+            state, ltm, versions = self.repo.snapshot(self.user,self.sid)
+            self.assertEqual((state['count'],ltm,versions),(0,committed_ltm,committed_versions))
             skip=event(first,'skip')
             feed.ingest(raw,self.user,[skip])
             feed.ingest(raw,self.user,[skip])

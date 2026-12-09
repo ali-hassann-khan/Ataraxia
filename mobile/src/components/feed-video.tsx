@@ -30,6 +30,7 @@ type Props = {
     details?: InteractionEventDetails
   ) => void | Promise<void>;
   requestHints?: (decision: string, signal: AbortSignal) => Promise<MediaHint[]>;
+  onPlaybackStatus?: (decision: string, event: "play" | "pause" | "resume") => void;
   onAdaptiveFirstFrame?: (decision: string) => void;
   historical?: boolean;
   registerPlaybackFlush?: (id: string, flush: () => void) => () => void;
@@ -58,6 +59,7 @@ export const FeedVideo = memo(function FeedVideo({
   onNext,
   requestHints,
   onAdaptiveFirstFrame,
+  onPlaybackStatus,
   historical = false,
   registerPlaybackFlush,
   onInteractionEvent,
@@ -95,6 +97,9 @@ export const FeedVideo = memo(function FeedVideo({
     AppState.currentState === 'active'
   );
 
+  const playbackReported = useRef<boolean | null>(null);
+  const playbackCallback = useRef(onPlaybackStatus);
+  useEffect(() => { playbackCallback.current = onPlaybackStatus; }, [onPlaybackStatus]);
   const activeRef = useRef(active);
   const enabledRef = useRef(enabled);
   const playingRef = useRef(playing);
@@ -157,10 +162,10 @@ export const FeedVideo = memo(function FeedVideo({
     lastPlaybackTimeRef.current = null;
   }, []);
 
-  const flushWatchTime = useCallback(() => {
+  const flushWatchTime = useCallback((reset = true) => {
     const watchDuration = Math.floor(accumulatedWatchMsRef.current);
 
-    accumulatedWatchMsRef.current = 0;
+    accumulatedWatchMsRef.current = reset ? 0 : accumulatedWatchMsRef.current - watchDuration;
 
     if (watchDuration > 0) {
       reportInteraction('watch', {
@@ -171,7 +176,7 @@ export const FeedVideo = memo(function FeedVideo({
       });
     }
 
-    resetPlaybackBaseline();
+    if (reset) resetPlaybackBaseline();
   }, [getVideoDurationMs, reportInteraction, resetPlaybackBaseline]);
 
   useEffect(() => {
@@ -343,6 +348,13 @@ export const FeedVideo = memo(function FeedVideo({
     const playingSubscription = player.addListener(
       'playingChange',
       event => {
+        if (item.decision_id && !historical && (activeRef.current || !event.isPlaying)
+            && playbackReported.current !== event.isPlaying
+            && (event.isPlaying || playbackReported.current !== null)) {
+          const status = event.isPlaying ? (playbackReported.current === null ? 'play' : 'resume') : 'pause';
+          playbackReported.current = event.isPlaying;
+          playbackCallback.current?.(item.decision_id, status);
+        }
         if (!event.isPlaying) {
           flushWatchTime();
         } else {
@@ -353,6 +365,7 @@ export const FeedVideo = memo(function FeedVideo({
 
     const timeSubscription = player.addListener('timeUpdate', event => {
       handlePlaybackTimeUpdate(event.currentTime);
+      if (item.decision_id && !historical && accumulatedWatchMsRef.current >= 750) flushWatchTime(false);
     });
 
     const completionSubscription = player.addListener('playToEnd', () => {
@@ -367,7 +380,7 @@ export const FeedVideo = memo(function FeedVideo({
       timeSubscription.remove();
       completionSubscription.remove();
     };
-  }, [player, flushWatchTime, handlePlaybackTimeUpdate, reportCompletion, resetPlaybackBaseline]);
+  }, [player, flushWatchTime, handlePlaybackTimeUpdate, reportCompletion, resetPlaybackBaseline, item.decision_id, historical]);
 
   useEffect(() => {
     if (

@@ -33,6 +33,24 @@ def fatigue(state, now):
                             elapsed_since_previous_session=now-datetime.fromisoformat(prior['end']) if prior else None)
 
 
+def aggregate_feedback(catalogue, row, events, display, now, *, terminal=None, like_observable=True):
+    observed = [e for e in events if display['occurred_at'] <= e['occurred_at'] <= now]
+    video = row['video_id']
+    item = catalogue.records[catalogue.id_to_row[video]]
+    watched = sum(e['watch_duration_ms'] or 0 for e in observed if e['event_type']=='watch')
+    if terminal and terminal['event_type']=='skip':
+        watched = max(watched, terminal['watch_duration_ms'] or 0)
+    if not item.duration_seconds or item.duration_seconds <= 0:
+        raise ValueError('Missing canonical duration')
+    ratio = min(1.,watched / (1000*item.duration_seconds))
+    completed = bool(terminal and terminal['event_type']=='completion')
+    if completed and not watched:
+        raise ValueError('Completion requires watch duration')
+    likes = [e['event_type']=='like' for e in observed if e['event_type'] in ('like','unlike')]
+    liked = likes[-1] if likes else (False if like_observable else None)
+    return Feedback(video, watched/1000, ratio, completed, ratio==0, liked)
+
+
 def feedback_transition(catalogue, snapshot, direction, feedback, now):
     """Advance a displayed impression without altering the inputs or touching storage."""
     state = {**snapshot, 'events': list(snapshot['events'])}
@@ -199,21 +217,9 @@ class StateRepository:
             if (owner['ended_at'] or now < display['occurred_at'] or
                     (state['last'] and display['occurred_at'] < datetime.fromisoformat(state['last']))):
                 raise ValueError('Closed session or out-of-order impression')
-            observed = [e for e in events if display['occurred_at'] <= e['occurred_at'] <= now]
+            feedback = aggregate_feedback(self.catalogue, row, events, display, now,
+                                          terminal=terminal, like_observable=like_observable)
             video = row['video_id']
-            item = self.catalogue.records[self.catalogue.id_to_row[video]]
-            watched = sum(e['watch_duration_ms'] or 0 for e in observed if e['event_type']=='watch')
-            if terminal['event_type']=='skip':
-                watched = max(watched, terminal['watch_duration_ms'] or 0)
-            if not item.duration_seconds or item.duration_seconds <= 0:
-                raise ValueError('Missing canonical duration')
-            ratio = min(1.,watched / (1000*item.duration_seconds))
-            completed = terminal['event_type']=='completion'
-            if completed and not watched:
-                raise ValueError('Completion requires watch duration')
-            likes = [e['event_type']=='like' for e in observed if e['event_type'] in ('like','unlike')]
-            liked = likes[-1] if likes else (False if like_observable else None)
-            feedback = Feedback(video, watched/1000, ratio, completed, ratio==0, liked)
             costs = SimpleNamespace(video_id=video,semantic_saturation=row['semantic_cost'],
                                     affective_saturation=row['affective_cost'])
             reward = asdict(calculate_reward(feedback,costs,RewardConfig(.2,.2,.2)))

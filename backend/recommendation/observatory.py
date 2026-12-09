@@ -37,6 +37,20 @@ def heartbeat(user, session):
             heartbeats[session] = now
 
 
+def playback_status(user, session, decision, event):
+    if not enabled():
+        return
+    with get_connection() as conn, conn.transaction():
+        conn.execute('SET TRANSACTION READ ONLY')
+        row = conn.execute("""
+            SELECT d.video_id FROM public.policy_decisions d
+            JOIN public.sessions s USING (session_id)
+            WHERE s.user_id=%s AND s.session_id=%s AND d.decision_id=%s AND s.ended_at IS NULL
+        """, (user,session,decision)).fetchone()
+    if row is not None:
+        record(session,event,decision=str(decision),video=row["video_id"] if isinstance(row,dict) else row[0])
+
+
 def enabled():
     return os.getenv('ATARAXIA_OBSERVATORY') == '1'
 
@@ -103,7 +117,7 @@ def router(playback=None):
             if sid:
                 active = not row['ended_at'] and last is not None and (now-last).total_seconds()<45
                 profile['online'] |= active
-                profile['sessions'].append(dict(id=sid,state='Active' if active else 'Inactive',last_active=last))
+                profile['sessions'].append(dict(id=sid,state='Active' if active else ('Closed' if row['ended_at'] else 'Inactive'),last_active=last))
         return list(result.values())
 
     @api.get('/history/{session}')

@@ -1,7 +1,7 @@
 # Ataraxia Recommendation Observatory
 
 A standalone React, TypeScript and Vite dashboard. The local FastAPI worker
-streams bounded, committed decision and feedback telemetry over localhost-only SSE. The browser reconnects using its last event cursor. The backend proxies previews without disclosing signed S3 URLs.
+streams bounded decision, provisional feedback, and finalized state telemetry over localhost-only SSE. The browser reconnects using its last event cursor. The backend proxies previews without disclosing signed S3 URLs.
 
 ## Local demonstration
 
@@ -46,3 +46,15 @@ Telemetry is disabled by default and scoped to a single local backend worker.
 History is the last 1,024 captured events across sessions in that worker.
 Restarting the worker clears telemetry. Persisted sessions provide selected features, video IDs, display and feedback records. Earlier sessions lack full pool and per-arm telemetry. Profiles refresh every four seconds. Open sessions count as active for 45 seconds after activity or an authenticated mobile heartbeat. Heartbeats are process-local and sent every 15 seconds while the feed is foregrounded.
 Mobile timing follows committed uploads, including offline batches.
+
+
+Live watch samples are sent about once per second during adaptive playback.
+Likes and unlikes use the durable interaction queue and appear before
+finalization. The provisional panel projects the outcome if the current
+impression ended now. Each projection starts from the committed state.
+The projected reward and memory are display-only. The normal terminal event
+still finalizes and persists the impression once.
+
+If port 8000 is busy, launch the local backend with `--port 18086` and run
+`ATARAXIA_OBSERVATORY_BACKEND=http://127.0.0.1:18086 npm run dev -- --port 5174`
+from the Observatory directory. Use the backend's chosen port in Expo too.

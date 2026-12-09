@@ -446,7 +446,7 @@ export default function HomeScreen()
     {
       const pendingCount = await queue.getSize();
 
-      if (isFeedbackEvent)
+      if (isFeedbackEvent || (candidate?.decision_id && (eventType === 'watch' || eventType === 'impression')))
       {
         void flushInteractions().catch(failure =>
         {
@@ -1461,6 +1461,22 @@ const advanceAdaptive = useCallback(async () => {
     }
   }, [atLoadingPage, focused, surveyVisible, exitPending, exhausted, advanceAdaptive]);
 
+const playbackTelemetry = useRef(Promise.resolve());
+  const reportPlayback = useCallback((decision: string, event: 'play' | 'pause' | 'resume') => {
+    const session = sessionIdRef.current;
+    if (!session) return;
+    playbackTelemetry.current = playbackTelemetry.current.then(async () => {
+      if (sessionIdRef.current !== session) return;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(),2500);
+      try {
+        await authenticatedFetch('/recommendations/playback-status?' + new URLSearchParams({
+          session_id: session, decision_id: decision, event,
+        }), {method:'POST', signal:controller.signal});
+      } finally { clearTimeout(timeout); }
+    }).catch(() => {});
+  }, []);
+
 const renderItem = useCallback(
     ({ item, index }: { item: Candidate; index: number }) => item === loadingPage ? (
       <View style={[styles.emptyContainer, {height, flex: 0}]}>
@@ -1479,6 +1495,7 @@ const renderItem = useCallback(
         onNext={item.decision_id && !adaptive ? advanceButton : undefined}
         historical={adaptive && index < videos.length - 1}
         registerPlaybackFlush={adaptive ? registerPlaybackFlush : undefined}
+        onPlaybackStatus={reportPlayback}
         onAdaptiveFirstFrame={adaptive ? recordFirstFrame : undefined}
         requestHints={adaptive ? requestHints : undefined}
         active={focused && !surveyVisible && !exitPending && index === active}
@@ -1507,6 +1524,7 @@ const renderItem = useCallback(
       exhausted,
       registerPlaybackFlush,
       recordFirstFrame,
+      reportPlayback,
       requestHints,
       enterFallback,
       fallbackReady,

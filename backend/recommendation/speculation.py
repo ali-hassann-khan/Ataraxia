@@ -8,7 +8,7 @@ from psycopg.rows import dict_row
 
 from backend.video_data.db_pool import get_connection
 from research.recommendation.policy import Feedback
-from . import exclusions
+from . import exclusions, observatory
 from .adaptive_feed import policy_state, resources
 from .state_repository import feedback_transition
 
@@ -90,10 +90,13 @@ def media_hints(user, session, decision, capacity, sign):
         latest = _snapshot(user,session,decision,settings[0])
         if latest != row:
             raise HTTPException(409, 'Obsolete speculation')
+        hint_ms = (perf_counter()-started)*1000
+        observatory.record(session,'speculation',decision=str(decision),hint_count=len(hints),
+                           hint_capacity=capacity,hint_ms=hint_ms)
         return dict(session_id=str(session),decision_id=str(decision),media_preloads=hints,
                     state_versions=[row['session_version'],row['user_version']],
                     successor_versions=[row['issued_version']+2,row['user_version']+1],
                     exclusion_revision=exclusions.revision(settings,previous),
-                    hint_ms=(perf_counter()-started)*1000)
+                    hint_ms=hint_ms)
     finally:
         _slot.release()

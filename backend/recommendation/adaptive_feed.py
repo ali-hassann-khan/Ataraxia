@@ -1,6 +1,6 @@
 """Opt-in, one-decision-at-a-time progressive feed."""
 from contextlib import nullcontext
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
 import logging
 import os
@@ -15,9 +15,10 @@ from backend.interactions.repository import InteractionRepository
 from backend.video_data.db_pool import get_connection
 from research.recommendation.observable_state import ObservableSession
 from research.recommendation.policy import Feedback, PolicyState
-from research.recommendation.reward import selected_costs
+from research.recommendation.reward import RewardConfig, calculate_reward, selected_costs
+from types import SimpleNamespace
 from .policy import worker_resources
-from .state_repository import StateRepository
+from .state_repository import StateRepository, aggregate_feedback, fatigue, feedback_transition
 
 STRATEGY = 'frozen_linucb_run1'
 log = logging.getLogger(__name__)
@@ -147,9 +148,17 @@ def next_page(user, session, after, preferences, playback, *, speculative=False)
                         initial_playback={**signed,'decision_id':str(decision)},next_cursor=None,strategy=STRATEGY)
 
 
-def consume(repo,user,session,decision,telemetry):
+def state_metrics(state, ltm):
+    from research.recommendation.stm import unit
+    return dict(fatigue=state['fatigue'], recovery=state.get('recovery_need'),
+                progress=min(1,state['count']/30), category=state['category'], affect=state['affect'],
+                stm_drift=float(1-np.dot(unit(state['stm']),unit(state['onboarding']))),
+                ltm_drift=float(1-np.dot(unit(ltm),unit(state['onboarding']))))
+
+
+def consume(repo,user,session,decision,telemetry, received=()):
     with repo.connect() as conn, conn.transaction():
-        owner, _, active = repo._locked(conn,user,session)
+        owner, profile, active = repo._locked(conn,user,session)
         row, events = repo._events(conn,session,decision)
         if owner['ended_at'] or (not row['display_event'] and row['session_version'] != active['version']):
             log.info('Late or superseded decision feedback retained in raw history: %s', decision)
@@ -172,6 +181,29 @@ def consume(repo,user,session,decision,telemetry):
                     display['occurred_at']<=e['occurred_at']<=terminal['occurred_at'] for e in events):
                 return
             finish(repo,conn,user,session,decision,terminal['interaction_id'],telemetry)
+        elif observatory.enabled():
+            live = [e for e in events if e['interaction_id'] in received
+                    and e['occurred_at'] >= display['occurred_at']]
+            if not live:
+                return
+            telemetry.append((session,'provisional', dict(
+                build=lambda: provisional_feedback(repo.catalogue, active['state'], profile['ltm'],
+                                                   row, events, display, live))))
+
+
+def provisional_feedback(catalogue, state, direction, row, events, display, live):
+    now = max(e['occurred_at'] for e in events)
+    feedback = aggregate_feedback(catalogue,row,events,display,now)
+    predicted, ltm = feedback_transition(catalogue,state,direction,feedback,now)
+    predicted.update(fatigue(predicted,now))
+    metrics = state_metrics(predicted,ltm)
+    metrics.update(semantic=row['semantic_cost'],affective=row['affective_cost'])
+    costs = SimpleNamespace(video_id=row['video_id'],semantic_saturation=row['semantic_cost'],
+                            affective_saturation=row['affective_cost'])
+    reward = calculate_reward(feedback,costs,RewardConfig(.2,.2,.2))
+    return dict(decision=str(row['decision_id']),video=row['video_id'],feedback=asdict(feedback),
+                provisional=metrics,provisional_reward=asdict(reward),
+                interactions=[e['event_type'] for e in live])
 
 
 def finish(repo,conn,user,session,decision,event,telemetry):
@@ -197,12 +229,22 @@ def ingest(repository,user,events):
         # Serialize against close before writing the raw batch.
         for session in sorted({e.session_id for e in events if e.metadata.get('decision_id')}):
             repo._locked(conn,user,session)
+        received = {e.event_id for e in events if e.metadata.get('decision_id')}
+        if received and observatory.enabled():
+            received.difference_update(row['interaction_id'] for row in conn.execute(
+                'SELECT interaction_id FROM public.interactions WHERE interaction_id=ANY(%s::uuid[])',
+                (list(received),)))
         result = InteractionRepository(local).insert_batch(user,events)
         for session, decision in dict.fromkeys((e.session_id,e.metadata['decision_id']) for e in events
                                                if e.metadata.get('decision_id')):
-            consume(repo,user,session,decision,telemetry)
+            consume(repo,user,session,decision,telemetry,received)
     for sid,kind,payload in telemetry:
-        observatory.record(sid,kind,**payload)
+        try:
+            if kind == 'provisional':
+                payload = payload['build']()
+            observatory.record(sid,kind,**payload)
+        except Exception:
+            log.exception('Observatory event could not be published')
     return result
 
 

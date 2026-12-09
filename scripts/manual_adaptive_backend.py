@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STACK = Path.home() / ".local/share/ataraxia-manual"
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--lan", action="store_true", help="Expose the API to a phone on a trusted LAN")
+parser.add_argument("--port", type=int, default=8000)
 args = parser.parse_args()
 status = subprocess.check_output(["supabase", "status", "-o", "env"], cwd=STACK, text=True)
 from dotenv import dotenv_values
@@ -40,4 +41,4 @@ with pool.connection() as conn:
     if not conn.execute("SELECT count(*) FROM public.videos WHERE availability='s3_verified'").fetchone()[0]:
         raise SystemExit("Populate the isolated catalogue before launch")
 db_pool._pool = pool
-uvicorn.run("backend.main:app", host="0.0.0.0" if args.lan else "127.0.0.1", port=8000, proxy_headers=False)
+uvicorn.run("backend.main:app", host="0.0.0.0" if args.lan else "127.0.0.1", port=args.port, proxy_headers=False)

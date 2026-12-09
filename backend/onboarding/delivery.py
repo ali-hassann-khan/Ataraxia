@@ -6,6 +6,7 @@ from threading import Lock
 from time import monotonic
 from urllib.parse import urlsplit
 from uuid import UUID
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from .api import get_service
@@ -128,6 +129,13 @@ def create_delivery_router(current_user, s3, bucket, snapshots=None, media_looku
             raise
         except Exception:
             raise HTTPException(503, 'Recommendations are temporarily unavailable.')
+
+    @router.post('/recommendations/playback-status', status_code=204)
+    def playback_status(session_id: UUID, decision_id: UUID,
+                        event: Literal['play', 'pause', 'resume'], user_id=Depends(identity)):
+        from backend.recommendation import observatory
+        observatory.playback_status(user_id, session_id, decision_id, event)
+        return Response(status_code=204)
 
     @router.get('/recommendations/media-hints')
     def media_hints(response: Response, session_id: UUID, decision_id: UUID,
