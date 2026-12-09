@@ -231,22 +231,22 @@ test('a warmed signed URL is reused only after the same session authoritatively 
   assert.equal((await client.playback('b')).url,'https://example.invalid/b/warm');
 });
 
-test('speculative hints reuse only the matching decision and successor versions', async () => {
-  for (const version of [2, 3]) {
+test('speculative hints require matching decision, successor versions and exclusion history', async () => {
+  for (const [version, revision] of [[2,'same'], [3,'same'], [2,'changed']]) {
     const signed = (video_id, name) => ({ video_id, playback_url:'https://x.test/'+name, expires_in:300 });
     const client = new FeedClient(async url => {
       if (url.includes('media-hints')) return response({session_id:'s',decision_id:'d1',
-        successor_versions:[2,1],media_preloads:[signed('b','warm'),signed('b','dup'),signed('c','other')]});
+        successor_versions:[2,1],exclusion_revision:'same',media_preloads:[signed('b','warm'),signed('b','dup'),signed('c','other')]});
       const next=url.includes('after=');
       return response({videos:[{video_id:next?'b':'a',decision_id:next?'d2':'d1'}],
-        strategy:'frozen_linucb_run1',total:1,next_cursor:null,state_versions:[version,1],
+        strategy:'frozen_linucb_run1',total:1,next_cursor:null,state_versions:[version,1],exclusion_revision:revision,
         initial_playback:signed(next?'b':'a','fresh')});
     },()=>0,2,undefined,true);
     await client.page(null,undefined,'s');
     const hints=await client.prefetch('s','d1',new AbortController().signal);
     assert.equal(hints.map(h=>h.video_id).join(','),'b,c');
     await client.page(null,undefined,'s','d1');
-    assert.equal((await client.playback('b')).url,'https://x.test/'+(version===2?'warm':'fresh'));
+    assert.equal((await client.playback('b')).url,'https://x.test/'+(version===2 && revision==='same'?'warm':'fresh'));
   }
 });
 

@@ -171,24 +171,40 @@ class CandidateRetriever:
     def retrieve_recovery_alternatives(self, state: RetrievalState, k: int | None = None):
         return self._retrieve(state, 'recovery', k)
 
-    def _retrieve(self, state, search, k):
-        config = self.config
-        k = (config.main_k if search == 'relevant' else config.alternative_k) if k is None else k
-        _integer(k, 'k')
-        interest = np.array(state.interest_vector, dtype=np.float64)
+    def prepare_ranking(self, vector):
+        interest = np.array(vector, dtype=np.float64)
         if interest.shape != (1024,):
             raise ValueError('interest vector dimension must match catalogue (1024)')
         interest /= np.linalg.norm(interest)
-        unknown = set(state.watched_ids) - self._rows.keys()
-        if unknown:
-            raise ValueError('history contains IDs outside the eligible catalogue')
+        scores = np.clip(self._matrix @ interest, -1, 1)
+        order = sorted(range(len(self._ids)), key=lambda i: (-float(scores[i]), self._ids[i]))
+        return scores, order
+
+    def relevant_count(self, ranking, excluded, limit):
+        scores, order = ranking
+        available = (i for i in order if self._ids[i] not in excluded)
+        head = next(available, None)
+        if head is None:
+            return 0
+        floor = max(self.config.min_relevance, float(scores[head]) - self.config.max_relevance_drop)
+        count = int(scores[head] >= floor)
+        for row in available:
+            if count >= limit or scores[row] < floor:
+                break
+            count += 1
+        return count
+
+    def _retrieve(self, state, search, k, *, ranking=None):
+        config = self.config
+        k = (config.main_k if search == 'relevant' else config.alternative_k) if k is None else k
+        _integer(k, 'k')
         history = state.watched_ids
+        if set(history) - self._rows.keys():
+            raise ValueError('history contains IDs outside the eligible catalogue')
         excluded = (set(history) if config.history_rule == 'all' else
                     set(history[-config.history_window:]) if config.history_rule == 'recent' else set())
-        # Scores always cover the entire catalogue. History is applied before ranking.
-        scores = np.clip(self._matrix @ interest, -1, 1)
-        order = sorted((i for i, vid in enumerate(self._ids) if vid not in excluded),
-                       key=lambda i: (-float(scores[i]), self._ids[i]))
+        scores, ranked = ranking if ranking is not None else self.prepare_ranking(state.interest_vector)
+        order = [i for i in ranked if self._ids[i] not in excluded]
         main_size = k if search == 'relevant' else config.main_k
         main = order[:main_size]
         main_set = set(main)

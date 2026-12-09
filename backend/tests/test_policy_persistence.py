@@ -77,6 +77,34 @@ class PersistenceTests(TestCase):
         terminal=self.event(sid,d,'skip',3000)
         return d,terminal
 
+    def test_meaningful_display_history_and_expiry(self):
+        from backend.recommendation import exclusions
+
+        for index in range(12):
+            session = uuid4()
+            self.new_session(session)
+            self.repo.register(self.user, session, [])
+            _, _, versions = self.repo.snapshot(self.user, session)
+            decision = uuid4()
+            video = 'B' if index < 2 else 'A'
+            self.repo.recommend(self.user, session, decision, versions, 0, video, [0.]*19, 0., 0.)
+            if index == 11:
+                continue  # Ledger issuance alone is not a meaningful session.
+            with self.connect() as connection:
+                event = uuid4()
+                connection.execute(
+                    "INSERT INTO interactions(interaction_id,session_id,video_id,event_type,occurred_at,metadata)"
+                    " VALUES (%s,%s,%s,'impression',now(),%s)",
+                    (event,session,video,Jsonb({'decision_id':str(decision)})))
+            self.repo.display(self.user, session, decision, event)
+        current = uuid4()
+        self.new_session(current)
+        with self.connect() as connection:
+            self.assertEqual(exclusions.history(connection,self.user,current,10), (('A',),)*9+(('B',),))
+            self.assertEqual(exclusions.history(connection,self.user,current,9), (('A',),)*9)
+            self.assertEqual(exclusions.history(connection,self.user,self.sid,10), ())
+            self.assertEqual(exclusions.history(connection,uuid4(),current,10), ())
+
     def test_replay_restart_carryover_and_late_unlike(self):
         d,t=self.prepare(self.sid)
         finish=lambda _: self.repo.finalize(self.user,self.sid,d,t,like_observable=True)
@@ -198,6 +226,13 @@ class PersistenceTests(TestCase):
                     branches = SimpleNamespace(catalogue=self.resources.catalogue,policy=synthetic_policy)
                     self.assertEqual(speculation.predictions(
                         branches,state,ltm,new['video_id'],datetime.now(timezone.utc),2), ['low','high'])
+                with patch.dict('os.environ', {'ATARAXIA_SESSION_EXCLUSION':'1'}):
+                    with patch.object(feed.exclusions,'pools_for',wraps=feed.exclusions.pools_for) as eligible:
+                        enabled_hints = speculation.media_hints(
+                            self.user,self.sid,UUID(new['decision_id']),2,lambda vid,_:{'video_id':vid})
+                    self.assertEqual(eligible.call_count,2)
+                    self.assertEqual(enabled_hints['media_preloads'],hints['media_preloads'])
+                    self.assertIsNotNone(enabled_hints['exclusion_revision'])
                 self.assertEqual(before,self.repo.snapshot(self.user,self.sid))
                 self.assertTrue(speculation._slot.acquire(blocking=False))
                 try:

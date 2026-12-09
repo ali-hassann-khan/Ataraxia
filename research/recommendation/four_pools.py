@@ -47,11 +47,21 @@ class FourPoolRetriever:
         """Initialize an onboarding vector using the existing category centroids."""
         return self._retriever.initialize_state(categories)
 
-    def retrieve_pools(self, stm_vector, ltm_vector, served_ids) -> FourPoolResult:
+    def prepare_rankings(self, stm, ltm):
+        return tuple(self._retriever.prepare_ranking(vector) for vector in (stm, ltm))
+
+    def sufficient(self, rankings, excluded, target):
+        return all(self._retriever.relevant_count(ranking, excluded, target) >= target
+                   for ranking in rankings)
+
+    def retrieve_pools(self, stm_vector, ltm_vector, served_ids, *, rankings=None) -> FourPoolResult:
         history = tuple(served_ids)
         short = RetrievalState(stm_vector, history)
         long = RetrievalState(ltm_vector, history)
-        return FourPoolResult(self._retriever.retrieve_relevant(short),
-                              self._retriever.retrieve_relevant(long),
-                              self._retriever.retrieve_recovery_alternatives(short),
-                              self._retriever.retrieve_diverse_alternatives(short))
+        stm, ltm = rankings if rankings is not None else self.prepare_rankings(
+            short.interest_vector, long.interest_vector)
+        retrieve = self._retriever._retrieve
+        return FourPoolResult(retrieve(short, 'relevant', None, ranking=stm),
+                              retrieve(long, 'relevant', None, ranking=ltm),
+                              retrieve(short, 'recovery', None, ranking=stm),
+                              retrieve(short, 'diverse', None, ranking=stm))

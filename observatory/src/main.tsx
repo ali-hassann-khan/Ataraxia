@@ -7,7 +7,7 @@ import '@fontsource-variable/inter';
 import './style.css';
 
 type State={fatigue:number; recovery:number;progress:number;category:Record<string,number>;affect:number[];semantic?:number;affective?:number;stm_drift?:number;ltm_drift?:number};
-type Row={id:number;session:string;kind:string;time:string;decision?:string;video?:string;title?:string;category?:string;action?:number;scores?: (number|null)[];mask?:boolean[];names?:string[];features?:(number[]|null)[];pools?:{video:string;relevance:number}[][];pre?:State;post?:State;feedback?:{watch_duration:number;watch_ratio:number;liked:boolean|null;completed:boolean;immediate_pass:boolean};reward?:Record<string,number>;api_ms?:number;retrieval_ms?:number;score_ms?:number;reason?:string};
+type Row={id:number;session:string;kind:string;time:string;decision?:string;video?:string;title?:string;category?:string;action?:number;scores?: (number|null)[];mask?:boolean[];names?:string[];features?:(number[]|null)[];pools?:{video:string;relevance:number}[][];pre?:State;post?:State;feedback?:{watch_duration:number;watch_ratio:number;liked:boolean|null;completed:boolean;immediate_pass:boolean};reward?:Record<string,number>;exclusion?:{configured_window:number;effective_window:number;excluded_videos:number;remaining_eligible:number;history_ms?:number;reason:string|null}|null;api_ms?:number;retrieval_ms?:number;score_ms?:number;reason?:string};
 const actions=['Current','Stable','Recovery','Diverse'];
 const fmt=(x?:number|null)=>x==null?'—':x.toFixed(3);
 function App(){
@@ -74,6 +74,7 @@ function App(){
  const decisions=timeline.filter(r=>r.kind==='recommendation');
  const displayed=timeline.filter(r=>r.kind==='display').at(-1);
  const pick=decisions.find(r=>r.decision===(decision||displayed?.decision))||decisions.at(-1);
+ const exclusion=timeline.at(-1)?.kind==='exhaustion' && !decision ? timeline.at(-1)?.exclusion : pick?.exclusion;
  const outcome=timeline.find(r=>r.kind==='feedback'&&r.decision===pick?.decision);
  const chart=timeline.filter(r=>r.reward);
  const featureArm=arm<0?(pick?.action??0):arm;
@@ -147,6 +148,7 @@ function App(){
      <div className="chart">{series.some(p=>p.value!=null)?<ResponsiveContainer width="100%" height="100%"><AreaChart data={series} onClick={e=>{const index=Number(e?.activeTooltipIndex);if(series[index]?.decision)inspect(series[index].decision);}}><CartesianGrid vertical={false} stroke="var(--border)"/><XAxis dataKey="step" tick={{fill:'var(--muted)',fontSize:11}}/><YAxis width={42} tick={{fill:'var(--muted)',fontSize:11}}/><Tooltip formatter={v=>fmt(Number(v))} contentStyle={{background:'var(--panel)',borderColor:'var(--border)',color:'var(--text)'}}/><Area type="linear" dataKey="value" stroke="var(--accent)" fill="var(--accent)" fillOpacity={0.12} isAnimationActive={false}/></AreaChart></ResponsiveContainer>:<p className="muted">No finalized data for this metric</p>}</div>
      <div className="distribution">{actions.map((a,i)=><span key={a}>{a} <strong>{decisions.filter(d=>d.action===i).length}</strong></span>)}</div></div>
     </Panel>
+    {exclusion && <Panel><h2>Video exclusions</h2><div className="timings"><span>Session window <b>{exclusion.effective_window} / {exclusion.configured_window}</b></span><span>Excluded <b>{exclusion.excluded_videos}</b></span><span>Remaining <b>{exclusion.remaining_eligible}</b></span><span>History query <b>{fmt(exclusion.history_ms)} ms</b></span>{exclusion.reason && <span>{exclusion.reason.replaceAll('_',' ')}</span>}</div></Panel>}
     <Panel><h2>Event timeline</h2><div className="timings"><span>API <b>{fmt(pick?.api_ms)} ms</b></span><span>Retrieval + state <b>{fmt(pick?.retrieval_ms)} ms</b></span><span>Scoring <b>{fmt(pick?.score_ms)} ms</b></span></div>
      <div className="timeline">{!timeline.length&&<p className="muted">No events in this session</p>}{[...timeline].reverse().map(r=><button key={r.id} onClick={()=>r.decision&&inspect(r.decision)}><time>{new Date(r.time).toLocaleTimeString()}</time><b>{r.kind.replaceAll('_',' ')}</b><span>{r.video||r.reason}</span></button>)}</div>
     </Panel>

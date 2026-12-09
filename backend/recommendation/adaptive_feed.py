@@ -6,7 +6,7 @@ import logging
 import os
 from uuid import uuid5
 from time import perf_counter
-from . import observatory
+from . import exclusions, observatory
 
 import numpy as np
 from fastapi import HTTPException
@@ -32,9 +32,11 @@ def resources():
                             checkpoint=os.getenv('ATARAXIA_POLICY_CHECKPOINT') or None)
 
 
-def policy_state(bundle, snapshot, ltm, excluded, *, now=None):
+def policy_state(bundle, snapshot, ltm, excluded, *, now=None, pools=None):
     stm = snapshot['stm']
-    pools = tuple(p.candidates for p in bundle.retriever.retrieve_pools(stm, ltm, excluded).pools)
+    if pools is None:
+        pools = bundle.retriever.retrieve_pools(stm, ltm, excluded)
+    pools = tuple(p.candidates for p in pools.pools)
     scores = {v.video_id: v.relevance for i in (0, 2, 3) for v in pools[i]}
     query = np.asarray(stm) / np.linalg.norm(stm)
     for item in pools[1]:
@@ -59,6 +61,7 @@ def policy_state(bundle, snapshot, ltm, excluded, *, now=None):
 def next_page(user, session, after, preferences, playback, *, speculative=False):
     started = perf_counter()
     bundle = resources()
+    settings = exclusions.configuration(bundle.retriever.config.main_k)
     categories = [r['name'] for r in preferences.get(user)['interests']]
     with observatory.committed(session) as telemetry, get_connection() as conn, conn.transaction():
         repo = StateRepository(bundle, lambda: nullcontext(conn))
@@ -72,20 +75,30 @@ def next_page(user, session, after, preferences, playback, *, speculative=False)
                             (session,)).fetchone()
         if last and (not last['terminal_event'] or last['decision_id'] != after) or not last and after:
             raise HTTPException(409,'Awaiting finalized feedback or stale feed position')
+        # Retries preserve the issued decision even if another session later displays a video.
         decision = uuid5(session, f'{after}:{versions}')
         existing = conn.execute('SELECT video_id FROM public.policy_decisions WHERE decision_id=%s',
                                 (decision,)).fetchone()
+        history_started = perf_counter()
+        previous = exclusions.history(conn,user,session,settings[0])
+        history_ms = (perf_counter()-history_started)*1000
+        history_revision = exclusions.revision(settings,previous)
         excluded = list(snapshot['served'])
         while True:
             if existing:
                 video = existing['video_id']
             else:
                 retrieved = perf_counter()
-                state = policy_state(bundle,snapshot,ltm,excluded)
+                pools, diagnostics = exclusions.pools_for(bundle,snapshot,ltm,excluded,previous,settings)
+                if diagnostics is not None:
+                    diagnostics['history_ms'] = history_ms
+                state = policy_state(bundle,snapshot,ltm,excluded,pools=pools)
                 scoring = perf_counter()
                 selection = bundle.policy.recommend(state)
                 scored = perf_counter()
                 if selection is None:
+                    if diagnostics and observatory.enabled():
+                        telemetry.append(('exhaustion',dict(exclusion=diagnostics)))
                     return dict(videos=[],total=0,next_cursor=None,strategy=STRATEGY)
                 video = selection.video_id
             try:
@@ -117,7 +130,7 @@ def next_page(user, session, after, preferences, playback, *, speculative=False)
             if not existing and observatory.enabled():
                 from research.recommendation.ablation import FEATURES, REMOVED
                 telemetry.append(('recommendation', dict(decision=str(decision),video=video,title=item.title,
-                    category=item.category, action=selection.action,scores=selection.scores,mask=state.availability,
+                    category=item.category, exclusion=diagnostics, action=selection.action,scores=selection.scores,mask=state.availability,
                     names=[f for f in FEATURES if f not in REMOVED['NoBehaviour']],
                     features=features.rows.tolist(),
                     pools=[[dict(video=v.video_id,relevance=v.relevance) for v in pool] for pool in state.pools],
@@ -129,7 +142,7 @@ def next_page(user, session, after, preferences, playback, *, speculative=False)
                     api_ms=(perf_counter()-started)*1000)))
             elif existing:
                 telemetry.append(('decision_retry',dict(decision=str(decision),video=video)))
-            return dict(state_versions=versions,media_preload=hint,videos=[dict(video_id=video,title=item.title,category_name=item.category,
+            return dict(exclusion_revision=history_revision if not existing else None,state_versions=versions,media_preload=hint,videos=[dict(video_id=video,title=item.title,category_name=item.category,
                                      decision_id=str(decision),strategy=STRATEGY)],total=1,
                         initial_playback={**signed,'decision_id':str(decision)},next_cursor=None,strategy=STRATEGY)
 

@@ -50,6 +50,7 @@ export class FeedClient
   private hintSession?: string;
   private hintDecision?: string;
   private successorVersions?: string;
+  private exclusionRevision?: string;
   private speculation?: AbortController;
   private hints = new Map<string, { url: string; expires: number }>();
   private urls = new Map<string, { url: string; expires: number }>();
@@ -83,6 +84,7 @@ export class FeedClient
       const hints: MediaHint[] = [];
       this.hints.clear();
       this.successorVersions = data.successor_versions.join(':');
+      this.exclusionRevision = data.exclusion_revision ?? undefined;
       for (const hint of data.media_preloads) {
         if (hints.length >= Math.min(this.capacity,2)) break;
         if (!hint || typeof hint.video_id !== 'string' || this.hints.has(hint.video_id)) continue;
@@ -174,7 +176,8 @@ export class FeedClient
     {
       const id = data.videos[0].video_id;
       const matches = !this.speculative || (after === this.hintDecision && this.successorVersions &&
-        Array.isArray(data.state_versions) && data.state_versions.join(':') === this.successorVersions);
+        Array.isArray(data.state_versions) && data.state_versions.join(':') === this.successorVersions &&
+        (data.exclusion_revision ?? undefined) === this.exclusionRevision);
       const warmed = after && session === this.hintSession && matches ? this.hints.get(id) : undefined;
       this.cachePlayback(id, data.initial_playback, started);
       // Reuse the exact warmed URL only after the server selects this same video.
@@ -193,6 +196,7 @@ export class FeedClient
       this.hintSession = session;
       this.hintDecision = data.videos[0]?.decision_id;
       this.successorVersions = undefined;
+      this.exclusionRevision = undefined;
       if (!this.speculative && data.videos[0]?.decision_id) {
         const hints: {video_id: string; url: string; expires: number}[] = [];
         const limit = this.capacity;
